@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately).
 
-**Status:** resolved
+**Status:** ready-for-agent
 
 - [ ] Create returns identifier, name, lowercase type, and ISO timestamps.
 - [ ] Account items use `ACCOUNT#<id>` under the user partition and carry no balance.
