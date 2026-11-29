@@ -2,7 +2,6 @@ package account
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"time"
 
@@ -16,7 +15,7 @@ type UpdateAccountRequest struct {
 	Name   string
 }
 
-type UpdateAccountResponse entity.Account
+type UpdateAccountResponse struct{}
 
 type UpdateAccount struct {
 	accountRepository accountrepository.AccountRepository
@@ -27,21 +26,22 @@ func NewUpdateAccount(accountRepository accountrepository.AccountRepository) *Up
 }
 
 func (u *UpdateAccount) Execute(ctx context.Context, request UpdateAccountRequest) (UpdateAccountResponse, error) {
-	if strings.TrimSpace(request.Name) == "" {
-		return UpdateAccountResponse{}, fmt.Errorf("%w: name is required", ErrInvalidAccount)
-	}
-
-	current, err := u.accountRepository.FindOne(ctx, request.UserID, request.ID)
+	_, err := u.accountRepository.FindOne(ctx, request.UserID, request.ID)
 	if err != nil {
 		return UpdateAccountResponse{}, err
 	}
 
-	current.Name = request.Name
-	current.UpdatedAt = time.Now().UTC()
+	now := time.Now().UTC()
 
-	if err := u.accountRepository.Update(ctx, request.UserID, current); err != nil {
+	account := entity.Account{
+		ID:        request.ID,
+		Name:      strings.TrimSpace(request.Name),
+		UpdatedAt: now,
+	}
+
+	if err := u.accountRepository.Update(ctx, request.UserID, account); err != nil {
 		return UpdateAccountResponse{}, err
 	}
 
-	return UpdateAccountResponse(current), nil
+	return UpdateAccountResponse{}, nil
 }

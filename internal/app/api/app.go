@@ -6,11 +6,9 @@ import (
 
 	handler "github.com/hyoaru/itala-api/internal/app/api/handler"
 	account "github.com/hyoaru/itala-api/internal/features/account"
+	category "github.com/hyoaru/itala-api/internal/features/category"
 	identity "github.com/hyoaru/itala-api/internal/features/identity"
-	"github.com/hyoaru/itala-api/internal/features/ledger"
-	legacyaccount "github.com/hyoaru/itala-api/internal/legacy/features/account"
-	category "github.com/hyoaru/itala-api/internal/legacy/features/category"
-	"github.com/hyoaru/itala-api/internal/legacy/features/transaction"
+	"github.com/hyoaru/itala-api/internal/features/transaction"
 	"github.com/hyoaru/itala-api/internal/shared/infrastructure/external/dynamodbclient"
 	"github.com/hyoaru/itala-api/internal/shared/infrastructure/idempotency"
 )
@@ -24,11 +22,8 @@ func New() *App {
 
 	identityProvider := identity.NewCognitoIdentityProvider(os.Getenv("AWS_REGION"), os.Getenv("COGNITO_USER_POOL_ID"))
 	categoryRepository := category.NewDynamoDBCategoryRepository(dynamodbClient, dynamodbTableName)
-	accountRepository := account.NewDynamoDBAccountRepository(dynamodbClient, dynamodbTableName)
-	// shortcut: legacy transactions still adjust balance through the legacy repository; remove at cutover.
-	legacyAccountRepository := legacyaccount.NewDynamoDBAccountRepository(dynamodbClient, dynamodbTableName, idempotencyStore)
+	accountRepository := account.NewDynamoDBAccountRepository(dynamodbClient, dynamodbTableName, idempotencyStore)
 	transactionRepository := transaction.NewDynamoDBTransactionRepository(dynamodbClient, dynamodbTableName, idempotencyStore)
-	ledgerRepository := ledger.NewDynamoDBLedgerRepository(dynamodbClient, dynamodbTableName)
 
 	categoryHandler := &handler.CategoryHandler{
 		CreateCategory: category.NewCreateCategory(categoryRepository),
@@ -45,11 +40,11 @@ func New() *App {
 		DeleteAccount: account.NewDeleteAccount(accountRepository),
 	}
 	transactionHandler := &handler.TransactionHandler{
-		CreateTransaction: ledger.NewCreateTransaction(ledgerRepository, accountRepository),
-		GetTransaction:    ledger.NewGetTransaction(ledgerRepository),
+		CreateTransaction: transaction.NewCreateTransaction(transactionRepository, categoryRepository, accountRepository),
 		ListTransactions:  transaction.NewListTransactions(transactionRepository),
-		UpdateTransaction: transaction.NewUpdateTransaction(transactionRepository, categoryRepository, legacyAccountRepository),
-		DeleteTransaction: transaction.NewDeleteTransaction(transactionRepository, legacyAccountRepository),
+		GetTransaction:    transaction.NewGetTransaction(transactionRepository),
+		UpdateTransaction: transaction.NewUpdateTransaction(transactionRepository, categoryRepository, accountRepository),
+		DeleteTransaction: transaction.NewDeleteTransaction(transactionRepository, accountRepository),
 	}
 
 	router := NewRouter(identityProvider, *categoryHandler, *accountHandler, *transactionHandler)

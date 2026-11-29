@@ -4,25 +4,69 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
-
-	port "github.com/hyoaru/itala-api/internal/features/account/application/port/accountrepository"
-	entity "github.com/hyoaru/itala-api/internal/features/account/domain/entity"
 )
 
-func TestDeleteAccountRemovesAccount(t *testing.T) {
-	repo := newFakeRepository()
-	now := time.Now().UTC()
-	if err := repo.Create(context.Background(), "u1", entity.Account{
-		ID: "a1", Name: "Cash", Type: entity.TypeAsset, CreatedAt: now, UpdatedAt: now,
-	}); err != nil {
-		t.Fatalf("seed: %v", err)
-	}
+func TestDeleteAccount_Execute(t *testing.T) {
+	t.Run("success", func(t *testing.T) {
+		client := &fakeAccountRepository{
+			delete: func(ctx context.Context, userID string, id string) error {
+				return nil
+			},
+		}
 
-	if _, err := NewDeleteAccount(repo).Execute(context.Background(), DeleteAccountRequest{UserID: "u1", ID: "a1"}); err != nil {
-		t.Fatalf("delete: %v", err)
-	}
-	if _, err := NewGetAccount(repo).Execute(context.Background(), GetAccountRequest{UserID: "u1", ID: "a1"}); !errors.Is(err, port.ErrAccountNotFound) {
-		t.Fatalf("expected ErrAccountNotFound, got %v", err)
-	}
+		useCase := NewDeleteAccount(client)
+
+		request := DeleteAccountRequest{UserID: "user-1", ID: "account-1"}
+
+		if _, err := useCase.Execute(context.Background(), request); err != nil {
+			t.Errorf("got %v, want %v", err, nil)
+		}
+	})
+
+	t.Run("repository error", func(t *testing.T) {
+		boom := errors.New("boom")
+
+		client := &fakeAccountRepository{
+			delete: func(ctx context.Context, userID string, id string) error {
+				return boom
+			},
+		}
+
+		useCase := NewDeleteAccount(client)
+
+		request := DeleteAccountRequest{UserID: "user-1", ID: "account-1"}
+
+		_, err := useCase.Execute(context.Background(), request)
+
+		if !errors.Is(err, boom) {
+			t.Errorf("got %v, want %v", err, boom)
+		}
+	})
+
+	t.Run("writes expected request", func(t *testing.T) {
+		var capturedUserID string
+		var capturedID string
+
+		client := &fakeAccountRepository{
+			delete: func(ctx context.Context, userID string, id string) error {
+				capturedUserID = userID
+				capturedID = id
+				return nil
+			},
+		}
+
+		useCase := NewDeleteAccount(client)
+
+		request := DeleteAccountRequest{UserID: "user-1", ID: "account-1"}
+
+		_, _ = useCase.Execute(context.Background(), request)
+
+		if capturedUserID != "user-1" {
+			t.Errorf("got %v, want %v", capturedUserID, "user-1")
+		}
+
+		if capturedID != "account-1" {
+			t.Errorf("got %v, want %v", capturedID, "account-1")
+		}
+	})
 }

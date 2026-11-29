@@ -28,11 +28,13 @@ func NewListAccounts(accountRepository accountrepository.AccountRepository) *Lis
 }
 
 func (u *ListAccounts) Execute(ctx context.Context, request ListAccountsRequest) (ListAccountsResponse, error) {
-	page, err := u.accountRepository.Find(ctx, request.UserID, accountrepository.AccountQuery{
+	query := accountrepository.AccountQuery{
 		Limit:  request.Limit,
 		Name:   request.Name,
 		Cursor: request.Cursor,
-	})
+	}
+
+	page, err := u.accountRepository.Find(ctx, request.UserID, query)
 	if err != nil {
 		return ListAccountsResponse{}, err
 	}

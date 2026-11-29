@@ -7,31 +7,22 @@ import (
 	accountrepositoryadapter "github.com/hyoaru/itala-api/internal/features/account/infrastructure/adapter/accountrepository"
 	"github.com/hyoaru/itala-api/internal/shared/application/usecase"
 	"github.com/hyoaru/itala-api/internal/shared/infrastructure/external/dynamodbclient"
+	"github.com/hyoaru/itala-api/internal/shared/infrastructure/idempotency"
 )
 
 type Account = entity.Account
-type AccountType = entity.Type
-
-const (
-	TypeAsset     = entity.TypeAsset
-	TypeLiability = entity.TypeLiability
-	TypeIncome    = entity.TypeIncome
-	TypeExpense   = entity.TypeExpense
-)
 
 type AccountRepository = accountrepositoryport.AccountRepository
-type AccountQuery = accountrepositoryport.AccountQuery
-type AccountPage = accountrepositoryport.AccountPage
 
 var (
-	ErrAccountExists          = accountrepositoryport.ErrAccountExists
-	ErrAccountNotFound        = accountrepositoryport.ErrAccountNotFound
-	ErrConcurrentModification = accountrepositoryport.ErrConcurrentModification
-	ErrInvalidAccount         = accountusecase.ErrInvalidAccount
+	ErrAccountExists   = accountrepositoryport.ErrAccountExists
+	ErrAccountNotFound = accountrepositoryport.ErrAccountNotFound
+	ErrAccountDeleted  = accountrepositoryport.ErrAccountDeleted
 )
 
-func NewDynamoDBAccountRepository(client dynamodbclient.DynamoDBClient, tableName string) AccountRepository {
-	return accountrepositoryadapter.NewDecoratedAccountRepository(accountrepositoryadapter.NewDynamoDBAccountRepository(client, tableName))
+func NewDynamoDBAccountRepository(client dynamodbclient.DynamoDBClient, tableName string, idempotencyStore idempotency.IdempotencyStore) AccountRepository {
+	r := accountrepositoryadapter.NewDynamoDBAccountRepository(client, tableName)
+	return accountrepositoryadapter.NewDecoratedAccountRepository(r, idempotencyStore)
 }
 
 type (
@@ -48,7 +39,7 @@ type (
 	ListAccountsResponse = accountusecase.ListAccountsResponse
 )
 
-func NewListAccounts(accountRepository AccountRepository) usecase.UseCase[ListAccountsRequest, ListAccountsResponse] {
+func NewListAccounts(accountRepository AccountRepository) usecase.UseCase[ListAccountsRequest, accountusecase.ListAccountsResponse] {
 	return accountusecase.NewListAccounts(accountRepository)
 }
 

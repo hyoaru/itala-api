@@ -21,7 +21,6 @@ func NewDeleteAccount(accountRepository accountrepository.AccountRepository) *De
 	return &DeleteAccount{accountRepository: accountRepository}
 }
 
-// shortcut: metadata delete until account close rules exist; upgrade when balance projection lands.
 func (u *DeleteAccount) Execute(ctx context.Context, request DeleteAccountRequest) (DeleteAccountResponse, error) {
 	if err := u.accountRepository.Delete(ctx, request.UserID, request.ID); err != nil {
 		return DeleteAccountResponse{}, err

@@ -7,7 +7,7 @@ import (
 	req "github.com/hyoaru/itala-api/internal/app/api/request"
 	res "github.com/hyoaru/itala-api/internal/app/api/response"
 	"github.com/hyoaru/itala-api/internal/features/account"
-	identity "github.com/hyoaru/itala-api/internal/features/identity"
+	"github.com/hyoaru/itala-api/internal/features/identity"
 )
 
 type listAccountsRequest struct {
@@ -17,11 +17,11 @@ type listAccountsRequest struct {
 }
 
 type listAccountsResponseItem struct {
-	ID        string              `json:"id"`
-	Name      string              `json:"name"`
-	Type      account.AccountType `json:"type"`
-	CreatedAt time.Time           `json:"created_at"`
-	UpdatedAt time.Time           `json:"updated_at"`
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Balance   string    `json:"balance"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 type listAccountsResponse struct {
@@ -37,32 +37,40 @@ func (h *AccountHandler) List(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user := identity.UserFromContext(r.Context())
+
 	limit := request.Limit
 	if limit == 0 {
 		limit = 40
 	}
 
-	page, err := h.ListAccounts.Execute(r.Context(), account.ListAccountsRequest{
+	useCaseRequest := account.ListAccountsRequest{
 		UserID: user.ID,
 		Limit:  limit,
 		Name:   request.Name,
 		Cursor: request.Cursor,
-	})
+	}
+
+	useCaseResponse, err := h.ListAccounts.Execute(r.Context(), useCaseRequest)
 	if err != nil {
 		res.WriteError(w, "INTERNAL_SERVER_ERROR", "internal server error", http.StatusInternalServerError)
 		return
 	}
 
-	items := make([]listAccountsResponseItem, 0, len(page.Accounts))
-	for _, item := range page.Accounts {
-		items = append(items, listAccountsResponseItem{
-			ID:        item.ID,
-			Name:      item.Name,
-			Type:      item.Type,
-			CreatedAt: item.CreatedAt,
-			UpdatedAt: item.UpdatedAt,
+	responseItems := make([]listAccountsResponseItem, 0, len(useCaseResponse.Accounts))
+	for _, account := range useCaseResponse.Accounts {
+		responseItems = append(responseItems, listAccountsResponseItem{
+			ID:        account.ID,
+			Name:      account.Name,
+			Balance:   account.Balance.String(),
+			CreatedAt: account.CreatedAt,
+			UpdatedAt: account.UpdatedAt,
 		})
 	}
 
-	res.WriteJSON(w, http.StatusOK, listAccountsResponse{Items: items, NextCursor: page.NextCursor})
+	response := listAccountsResponse{
+		Items:      responseItems,
+		NextCursor: useCaseResponse.NextCursor,
+	}
+
+	res.WriteJSON(w, http.StatusOK, response)
 }

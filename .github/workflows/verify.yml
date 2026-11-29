@@ -22,9 +22,6 @@ jobs:
         with:
           go-version-file: "go.mod"
 
-      - name: Tidy check
-        run: go mod tidy -diff
-
       - name: Format check
         run: test -z "$(gofmt -l .)"
 

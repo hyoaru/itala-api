@@ -2,8 +2,6 @@ package account
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"strings"
 	"time"
 
@@ -11,14 +9,13 @@ import (
 
 	accountrepository "github.com/hyoaru/itala-api/internal/features/account/application/port/accountrepository"
 	entity "github.com/hyoaru/itala-api/internal/features/account/domain/entity"
+	"github.com/hyoaru/itala-api/internal/shared/domain/valueobject"
 )
 
-var ErrInvalidAccount = errors.New("invalid account")
-
 type CreateAccountRequest struct {
-	UserID string
-	Name   string
-	Type   entity.Type
+	UserID          string
+	Name            string
+	TransactionType valueobject.TransactionType
 }
 
 type CreateAccountResponse entity.Account
@@ -32,15 +29,17 @@ func NewCreateAccount(accountRepository accountrepository.AccountRepository) *Cr
 }
 
 func (u *CreateAccount) Execute(ctx context.Context, request CreateAccountRequest) (CreateAccountResponse, error) {
-	if strings.TrimSpace(request.Name) == "" || !request.Type.IsValid() {
-		return CreateAccountResponse{}, fmt.Errorf("%w: name and type are required", ErrInvalidAccount)
+	id := uuid.Must(uuid.NewV7())
+	now := time.Now().UTC()
+	balance, err := valueobject.NewDecimal("0")
+	if err != nil {
+		return CreateAccountResponse{}, err
 	}
 
-	now := time.Now().UTC()
 	account := entity.Account{
-		ID:        uuid.Must(uuid.NewV7()).String(),
-		Name:      request.Name,
-		Type:      request.Type,
+		ID:        id.String(),
+		Name:      strings.TrimSpace(request.Name),
+		Balance:   balance,
 		CreatedAt: now,
 		UpdatedAt: now,
 	}

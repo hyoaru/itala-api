@@ -7,7 +7,7 @@ import (
 	req "github.com/hyoaru/itala-api/internal/app/api/request"
 	res "github.com/hyoaru/itala-api/internal/app/api/response"
 	identity "github.com/hyoaru/itala-api/internal/features/identity"
-	"github.com/hyoaru/itala-api/internal/legacy/features/transaction"
+	"github.com/hyoaru/itala-api/internal/features/transaction"
 	"github.com/hyoaru/itala-api/internal/shared/domain/valueobject"
 )
 

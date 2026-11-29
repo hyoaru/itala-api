@@ -11,34 +11,40 @@ import (
 )
 
 type getAccountResponse struct {
-	ID        string              `json:"id"`
-	Name      string              `json:"name"`
-	Type      account.AccountType `json:"type"`
-	CreatedAt time.Time           `json:"created_at"`
-	UpdatedAt time.Time           `json:"updated_at"`
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Balance   string    `json:"balance"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 func (h *AccountHandler) Get(w http.ResponseWriter, r *http.Request) {
 	user := identity.UserFromContext(r.Context())
+	id := r.PathValue("id")
 
-	entity, err := h.GetAccount.Execute(r.Context(), account.GetAccountRequest{
+	useCaseRequest := account.GetAccountRequest{
 		UserID: user.ID,
-		ID:     r.PathValue("id"),
-	})
+		ID:     id,
+	}
+
+	entity, err := h.GetAccount.Execute(r.Context(), useCaseRequest)
 	if err != nil {
 		if errors.Is(err, account.ErrAccountNotFound) {
 			res.WriteError(w, "RESOURCE_NOT_FOUND", "account not found", http.StatusNotFound)
 			return
 		}
+
 		res.WriteError(w, "INTERNAL_SERVER_ERROR", "internal server error", http.StatusInternalServerError)
 		return
 	}
 
-	res.WriteJSON(w, http.StatusOK, getAccountResponse{
+	response := getAccountResponse{
 		ID:        entity.ID,
 		Name:      entity.Name,
-		Type:      entity.Type,
+		Balance:   entity.Balance.String(),
 		CreatedAt: entity.CreatedAt,
 		UpdatedAt: entity.UpdatedAt,
-	})
+	}
+
+	res.WriteJSON(w, http.StatusOK, response)
 }

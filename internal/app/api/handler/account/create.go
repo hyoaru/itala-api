@@ -11,8 +11,7 @@ import (
 )
 
 type createAccountRequest struct {
-	Name string              `json:"name" validate:"required"`
-	Type account.AccountType `json:"type" validate:"required"`
+	Name string `json:"name" validate:"required"`
 }
 
 type createAccountResponse struct {
@@ -28,20 +27,18 @@ func (h *AccountHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	entity, err := h.CreateAccount.Execute(r.Context(), account.CreateAccountRequest{
+	useCaseRequest := account.CreateAccountRequest{
 		UserID: user.ID,
 		Name:   request.Name,
-		Type:   request.Type,
-	})
+	}
+
+	entity, err := h.CreateAccount.Execute(r.Context(), useCaseRequest)
 	if err != nil {
-		if errors.Is(err, account.ErrInvalidAccount) {
-			res.WriteError(w, "INVALID_REQUEST", "invalid account", http.StatusBadRequest)
-			return
-		}
 		if errors.Is(err, account.ErrAccountExists) {
 			res.WriteError(w, "RESOURCE_CONFLICT", "account already exists", http.StatusConflict)
 			return
 		}
+
 		res.WriteError(w, "INTERNAL_SERVER_ERROR", "internal server error", http.StatusInternalServerError)
 		return
 	}

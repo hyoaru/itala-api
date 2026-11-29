@@ -1,9 +1,10 @@
-package accountrepository
+package account
 
 import (
 	"context"
 
 	entity "github.com/hyoaru/itala-api/internal/features/account/domain/entity"
+	valueobject "github.com/hyoaru/itala-api/internal/shared/domain/valueobject"
 )
 
 type AccountQuery struct {
@@ -23,4 +24,5 @@ type AccountRepository interface {
 	FindOne(ctx context.Context, userID string, id string) (entity.Account, error)
 	Update(ctx context.Context, userID string, account entity.Account) error
 	Delete(ctx context.Context, userID string, id string) error
+	AdjustBalance(ctx context.Context, userID string, accountID string, idempotencyKey string, delta valueobject.Decimal) error
 }

@@ -1,10 +1,11 @@
-package accountrepository
+package account
 
 import (
 	"context"
 
 	port "github.com/hyoaru/itala-api/internal/features/account/application/port/accountrepository"
 	entity "github.com/hyoaru/itala-api/internal/features/account/domain/entity"
+	valueobject "github.com/hyoaru/itala-api/internal/shared/domain/valueobject"
 	"github.com/hyoaru/itala-api/internal/shared/infrastructure/logger"
 )
 
@@ -16,49 +17,81 @@ func NewLoggingAccountRepository(inner port.AccountRepository) *LoggingAccountRe
 	return &LoggingAccountRepository{inner: inner}
 }
 
-func (r *LoggingAccountRepository) Create(ctx context.Context, userID string, account entity.Account) error {
-	logger.Debug("Creating account", "name", account.Name, "type", account.Type)
-	if err := r.inner.Create(ctx, userID, account); err != nil {
+func (c *LoggingAccountRepository) Create(ctx context.Context, userID string, account entity.Account) error {
+	logger.Debug("Creating account", "name", account.Name)
+
+	if err := c.inner.Create(ctx, userID, account); err != nil {
 		logger.Warn("Failed to create account", "error", err)
 		return err
 	}
-	logger.Info("Account created", "id", account.ID)
+
+	logger.Info("Account created", "name", account.Name)
+
 	return nil
 }
 
-func (r *LoggingAccountRepository) Find(ctx context.Context, userID string, query port.AccountQuery) (port.AccountPage, error) {
-	page, err := r.inner.Find(ctx, userID, query)
+func (c *LoggingAccountRepository) Find(ctx context.Context, userID string, query port.AccountQuery) (port.AccountPage, error) {
+	logger.Debug("Finding accounts", "query", query)
+
+	result, err := c.inner.Find(ctx, userID, query)
 	if err != nil {
 		logger.Warn("Failed to find accounts", "error", err)
-		return page, err
+		return result, err
 	}
-	logger.Debug("Accounts found", "count", len(page.Accounts))
-	return page, nil
+
+	logger.Info("Accounts found", "count", len(result.Accounts))
+	return result, nil
 }
 
-func (r *LoggingAccountRepository) FindOne(ctx context.Context, userID string, id string) (entity.Account, error) {
-	account, err := r.inner.FindOne(ctx, userID, id)
+func (c *LoggingAccountRepository) FindOne(ctx context.Context, userID string, id string) (entity.Account, error) {
+	logger.Debug("Finding account", "id", id)
+
+	result, err := c.inner.FindOne(ctx, userID, id)
 	if err != nil {
-		logger.Warn("Failed to find account", "id", id, "error", err)
-		return account, err
+		logger.Warn("Failed to find account", "error", err)
+		return result, err
 	}
-	return account, nil
+
+	logger.Info("Account found", "id", id)
+
+	return result, nil
 }
 
-func (r *LoggingAccountRepository) Update(ctx context.Context, userID string, account entity.Account) error {
-	if err := r.inner.Update(ctx, userID, account); err != nil {
-		logger.Warn("Failed to update account", "id", account.ID, "error", err)
+func (c *LoggingAccountRepository) Update(ctx context.Context, userID string, account entity.Account) error {
+	logger.Debug("Updating account", "id", account.ID)
+
+	if err := c.inner.Update(ctx, userID, account); err != nil {
+		logger.Warn("Failed to update account", "error", err)
 		return err
 	}
+
 	logger.Info("Account updated", "id", account.ID)
+
 	return nil
 }
 
-func (r *LoggingAccountRepository) Delete(ctx context.Context, userID string, id string) error {
-	if err := r.inner.Delete(ctx, userID, id); err != nil {
-		logger.Warn("Failed to delete account", "id", id, "error", err)
+func (c *LoggingAccountRepository) Delete(ctx context.Context, userID string, id string) error {
+	logger.Debug("Deleting account", "id", id)
+
+	if err := c.inner.Delete(ctx, userID, id); err != nil {
+		logger.Warn("Failed to delete account", "error", err)
 		return err
 	}
+
 	logger.Info("Account deleted", "id", id)
+
+	return nil
+}
+
+func (c *LoggingAccountRepository) AdjustBalance(ctx context.Context, userID string, accountID string, idempotencyKey string, delta valueobject.Decimal) error {
+	logger.Debug("Adjusting account balance", "id", accountID, "delta", delta.String())
+
+	if err := c.inner.AdjustBalance(ctx, userID, accountID, idempotencyKey, delta); err != nil {
+		logger.Warn("Failed to adjust account balance", "error", err)
+		return err
+	}
+
+	logger.Info("Account balance adjusted", "id", accountID)
+
 	return nil
 }
