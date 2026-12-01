@@ -11,7 +11,7 @@ http:
       value: Bearer {{ACCESS_TOKEN}}
   body:
     type: json
-    data: '{"name": "BPI Savings"}'
+    data: '{"name": "BPI Savings", "type": "asset"}'
   auth: inherit
 
 runtime:

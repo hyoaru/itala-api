@@ -163,10 +163,20 @@ func (c *SDKDynamoDBClient) toTransactDelete(operation *TransactDelete) (types.T
 		return types.TransactWriteItem{}, err
 	}
 
+	var values map[string]types.AttributeValue
+	if len(operation.ExpressionAttributeValues) > 0 {
+		values, err = attributevalue.MarshalMap(operation.ExpressionAttributeValues)
+		if err != nil {
+			return types.TransactWriteItem{}, err
+		}
+	}
+
 	item := &types.Delete{
-		TableName:           aws.String(operation.TableName),
-		Key:                 key,
-		ConditionExpression: operation.ConditionExpression,
+		TableName:                 aws.String(operation.TableName),
+		Key:                       key,
+		ConditionExpression:       operation.ConditionExpression,
+		ExpressionAttributeNames:  operation.ExpressionAttributeNames,
+		ExpressionAttributeValues: values,
 	}
 
 	return types.TransactWriteItem{Delete: item}, nil

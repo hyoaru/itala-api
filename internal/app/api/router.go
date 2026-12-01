@@ -7,6 +7,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	chiMiddleware "github.com/go-chi/chi/v5/middleware"
 	"github.com/go-chi/cors"
+	accounthandler "github.com/hyoaru/itala-api/internal/app/api/handler/account"
 	middleware "github.com/hyoaru/itala-api/internal/app/api/middleware"
 	identity "github.com/hyoaru/itala-api/internal/features/identity"
 	handler "github.com/hyoaru/itala-api/internal/legacy/app/api/handler"
@@ -16,7 +17,7 @@ import (
 func NewRouter(
 	identityProvider identity.IdentityProvider,
 	categoryHandler handler.CategoryHandler,
-	accountHandler handler.AccountHandler,
+	accountHandler accounthandler.AccountHandler,
 	transactionHandler handler.TransactionHandler,
 ) http.Handler {
 	mux := chi.NewRouter()
@@ -72,7 +73,7 @@ func NewRouter(
 			r.Post("/", accountHandler.Create)
 			r.Get("/", accountHandler.List)
 			r.Get("/{id}", accountHandler.Get)
-			r.Put("/{id}", accountHandler.Update)
+			r.Put("/{id}", accountHandler.Rename)
 			r.Delete("/{id}", accountHandler.Delete)
 		})
 

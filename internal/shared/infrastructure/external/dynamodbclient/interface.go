@@ -68,9 +68,11 @@ type TransactUpdate struct {
 }
 
 type TransactDelete struct {
-	TableName           string
-	Key                 map[string]any
-	ConditionExpression *string
+	TableName                 string
+	Key                       map[string]any
+	ConditionExpression       *string
+	ExpressionAttributeNames  map[string]string
+	ExpressionAttributeValues map[string]any
 }
 
 type TransactWriteItem struct {

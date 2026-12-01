@@ -9,6 +9,19 @@ http:
   headers:
     - name: Authorization
       value: Bearer {{ACCESS_TOKEN}}
+  params:
+    - name: limit
+      value: "40"
+      type: query
+      disabled: true
+    - name: name
+      value: Cash
+      type: query
+      disabled: true
+    - name: cursor
+      value: ""
+      type: query
+      disabled: true
   auth: inherit
 
 settings:
