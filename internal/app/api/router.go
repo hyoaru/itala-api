@@ -7,9 +7,9 @@ import (
 	"github.com/go-chi/chi/v5"
 	chiMiddleware "github.com/go-chi/chi/v5/middleware"
 	"github.com/go-chi/cors"
-	handler "github.com/hyoaru/itala-api/internal/app/api/handler"
 	middleware "github.com/hyoaru/itala-api/internal/app/api/middleware"
 	identity "github.com/hyoaru/itala-api/internal/features/identity"
+	handler "github.com/hyoaru/itala-api/internal/legacy/app/api/handler"
 	"github.com/hyoaru/itala-api/version"
 )
 
