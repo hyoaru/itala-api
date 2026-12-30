@@ -15,9 +15,7 @@ import (
 
 func NewRouter(
 	identityProvider identity.IdentityProvider,
-	categoryHandler handler.CategoryHandler,
 	accountHandler handler.AccountHandler,
-	transactionHandler handler.TransactionHandler,
 	ledgerHandler handler.LedgerHandler,
 ) http.Handler {
 	mux := chi.NewRouter()
@@ -27,7 +25,6 @@ func NewRouter(
 		AllowedMethods: []string{
 			http.MethodGet,
 			http.MethodPost,
-			http.MethodPut,
 			http.MethodPatch,
 			http.MethodDelete,
 			http.MethodOptions,
@@ -61,14 +58,6 @@ func NewRouter(
 	mux.Group(func(r chi.Router) {
 		r.Use(middleware.Authentication(identityProvider))
 
-		r.Route("/categories", func(r chi.Router) {
-			r.Post("/", categoryHandler.Create)
-			r.Get("/", categoryHandler.List)
-			r.Get("/{id}", categoryHandler.Get)
-			r.Put("/{id}", categoryHandler.Update)
-			r.Delete("/{id}", categoryHandler.Delete)
-		})
-
 		r.Route("/accounts", func(r chi.Router) {
 			r.Post("/", accountHandler.Create)
 			r.Get("/", accountHandler.List)
@@ -83,8 +72,6 @@ func NewRouter(
 			r.Get("/", ledgerHandler.Activity)
 			r.Get("/{id}", ledgerHandler.Detail)
 			r.Post("/{id}/reversal", ledgerHandler.Reversal)
-			r.Put("/{id}", transactionHandler.Update)
-			r.Delete("/{id}", transactionHandler.Delete)
 		})
 
 		r.Get("/dashboard", ledgerHandler.Dashboard)

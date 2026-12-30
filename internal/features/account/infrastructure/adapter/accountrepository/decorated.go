@@ -6,7 +6,6 @@ import (
 
 	port "github.com/hyoaru/itala-api/internal/features/account/application/port/accountrepository"
 	entity "github.com/hyoaru/itala-api/internal/features/account/domain/entity"
-	valueobject "github.com/hyoaru/itala-api/internal/shared/domain/valueobject"
 )
 
 type DecoratedAccountRepository struct {
@@ -37,13 +36,4 @@ func (c *DecoratedAccountRepository) Update(ctx context.Context, userID string, 
 
 func (c *DecoratedAccountRepository) Delete(ctx context.Context, userID string, id string) error {
 	return c.inner.Delete(ctx, userID, id)
-}
-
-func (c *DecoratedAccountRepository) AdjustBalance(ctx context.Context, userID string, accountID string, idempotencyKey string, delta valueobject.Decimal) error {
-	inner, ok := c.inner.(adjustBalanceRepository)
-	if !ok {
-		return nil
-	}
-
-	return inner.AdjustBalance(ctx, userID, accountID, idempotencyKey, delta)
 }

@@ -2,13 +2,13 @@
 
 REST API backend for the [Itala](https://github.com/hyoaru/itala-pwa) personal finance platform. Built with Go and deployed as an AWS Lambda function behind API Gateway. Part of the Itala ecosystem alongside the [PWA frontend](https://github.com/hyoaru/itala-pwa), [workers](https://github.com/hyoaru/itala-workers), and [infrastructure](https://github.com/hyoaru/itala-infrastructure).
 
-Manages accounts, categories, and transactions with single-table DynamoDB design, JWT authentication via Amazon Cognito, and idempotent writes for transaction operations.
+Manages accounts and double-entry ledger transactions with single-table DynamoDB design and JWT authentication via Amazon Cognito.
 
 ## Architecture
 
-The codebase follows clean architecture (hexagonal) with domain, application, and infrastructure layers. Each feature (account, category, transaction, identity) is isolated under `internal/features/` with its own domain entities, use cases, repository ports, and DynamoDB adapters. Decorator patterns provide cross-cutting concerns like logging, idempotency, and retry with exponential backoff.
+The codebase follows clean architecture (hexagonal) with domain, application, and infrastructure layers. Two feature slices live under `internal/features/`: `account` owns accounts (domain entities, use cases, repository port, DynamoDB adapter) and `ledger` owns transactions, postings, balances, summaries, and statement entries. `identity` provides Cognito JWT validation. Decorator patterns provide cross-cutting concerns like logging and retry with exponential backoff.
 
-A single DynamoDB table stores all entities using a composite key design (PK/SK) with GSIs for transaction queries by type, account, and category.
+A single DynamoDB table stores all entities using a composite key design (PK/SK), with no GSIs. Reads are strongly consistent and use the projection items written by the ledger unit of work.
 
 Development follows trunk-based development with `master` as the single long-lived branch. All work is committed directly to `master` or merged via short-lived PRs. [Semantic-release](https://github.com/semantic-release/semantic-release) automates versioning based on conventional commits. Pushing to `master` deploys to staging; publishing a GitHub release promotes to production.
 
@@ -32,17 +32,16 @@ itala-api/
 │   │   ├── app.go               # Bootstrap, dependency wiring
 │   │   ├── router.go            # Chi router, all route registration
 │   │   ├── middleware/           # Authentication middleware
-│   │   ├── handler/             # HTTP handlers (account, category, transaction)
+│   │   ├── handler/             # HTTP handlers (account, ledger)
 │   │   ├── request/             # JSON body + query string decoders
 │   │   └── response/            # JSON response writers
 │   ├── features/
 │   │   ├── account/             # Account domain, use cases, DynamoDB adapter
-│   │   ├── category/            # Category domain, use cases, DynamoDB adapter
-│   │   ├── transaction/         # Transaction domain, use cases, DynamoDB adapter
+│   │   ├── ledger/              # Ledger domain, use cases, DynamoDB adapters
 │   │   └── identity/            # Cognito JWT validation, identity provider
 │   └── shared/
-│       ├── domain/valueobject/  # Decimal, TransactionType value objects
-│       └── infrastructure/      # DynamoDB client, idempotency, logger
+│       ├── domain/valueobject/  # Decimal value object
+│       └── infrastructure/      # DynamoDB client, logger
 ├── .env.example                 # Required environment variables template
 ├── Makefile                     # build, package targets
 ├── lefthook.yml                 # Git hooks (gofmt, go vet, cog verify)
@@ -94,7 +93,7 @@ lefthook install
 | `pre-commit` | Runs `gofmt -w` on staged Go files and `go vet` on their packages, re-staging fixes |
 | `commit-msg` | Runs `cog verify` to enforce [Conventional Commits](https://www.conventionalcommits.org/) |
 
-Commits must follow the conventional format, e.g. `feat: add transaction recurrence` or `fix: derive gsi key on update`.
+Commits must follow the conventional format, e.g. `feat: add transaction recurrence` or `fix: hide deleted accounts on dashboard`.
 
 ## Deployment
 

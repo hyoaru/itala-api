@@ -1,14 +1,11 @@
 package account
 
 import (
-	"context"
-
 	accountrepositoryport "github.com/hyoaru/itala-api/internal/features/account/application/port/accountrepository"
 	accountusecase "github.com/hyoaru/itala-api/internal/features/account/application/usecase"
 	entity "github.com/hyoaru/itala-api/internal/features/account/domain/entity"
 	accountrepositoryadapter "github.com/hyoaru/itala-api/internal/features/account/infrastructure/adapter/accountrepository"
 	"github.com/hyoaru/itala-api/internal/shared/application/usecase"
-	"github.com/hyoaru/itala-api/internal/shared/domain/valueobject"
 	"github.com/hyoaru/itala-api/internal/shared/infrastructure/external/dynamodbclient"
 )
 
@@ -19,11 +16,6 @@ type AccountIcon = entity.AccountIcon
 type AccountRepository = accountrepositoryport.AccountRepository
 type AccountQuery = accountrepositoryport.AccountQuery
 type AccountPage = accountrepositoryport.AccountPage
-
-type LegacyAccountRepository interface {
-	AccountRepository
-	AdjustBalance(ctx context.Context, userID string, accountID string, idempotencyKey string, delta valueobject.Decimal) error
-}
 
 var (
 	ErrAccountExists   = accountrepositoryport.ErrAccountExists
@@ -36,7 +28,7 @@ var (
 	ErrInvalidAccountUpdate = entity.ErrInvalidAccountUpdate
 )
 
-func NewDynamoDBAccountRepository(client dynamodbclient.DynamoDBClient, tableName string) LegacyAccountRepository {
+func NewDynamoDBAccountRepository(client dynamodbclient.DynamoDBClient, tableName string) AccountRepository {
 	r := accountrepositoryadapter.NewDynamoDBAccountRepository(client, tableName)
 	return accountrepositoryadapter.NewDecoratedAccountRepository(r)
 }

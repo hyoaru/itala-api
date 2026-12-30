@@ -12,7 +12,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	port "github.com/hyoaru/itala-api/internal/features/account/application/port/accountrepository"
 	entity "github.com/hyoaru/itala-api/internal/features/account/domain/entity"
-	"github.com/hyoaru/itala-api/internal/shared/domain/valueobject"
 	"github.com/hyoaru/itala-api/internal/shared/infrastructure/external/dynamodbclient"
 )
 
@@ -373,29 +372,6 @@ func (r *DynamoDBAccountRepository) Delete(ctx context.Context, userID string, i
 		}
 
 		return fmt.Errorf("delete account: %w", err)
-	}
-
-	return nil
-}
-
-func (r *DynamoDBAccountRepository) AdjustBalance(ctx context.Context, userID string, accountID string, idempotencyKey string, delta valueobject.Decimal) error {
-	key := map[string]any{
-		"PK": fmt.Sprintf("USER#%s", userID),
-		"SK": fmt.Sprintf("BALANCE#%s", accountID),
-	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-
-	err := r.client.UpdateItem(ctx, &dynamodbclient.UpdateItemInput{
-		TableName:        r.tableName,
-		Key:              key,
-		UpdateExpression: "SET updated_at = if_not_exists(updated_at, :updated_at) ADD balance :delta",
-		ExpressionAttributeValues: map[string]any{
-			":delta":      dynamodbclient.Decimal(delta),
-			":updated_at": now,
-		},
-	})
-	if err != nil {
-		return fmt.Errorf("adjust balance: %w", err)
 	}
 
 	return nil

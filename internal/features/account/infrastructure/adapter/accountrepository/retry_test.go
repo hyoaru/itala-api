@@ -8,17 +8,15 @@ import (
 
 	port "github.com/hyoaru/itala-api/internal/features/account/application/port/accountrepository"
 	entity "github.com/hyoaru/itala-api/internal/features/account/domain/entity"
-	valueobject "github.com/hyoaru/itala-api/internal/shared/domain/valueobject"
 )
 
 type stubAccountRepository struct {
 	port.AccountRepository
-	create        func(ctx context.Context, userID string, account entity.Account) error
-	find          func(ctx context.Context, userID string, query port.AccountQuery) (port.AccountPage, error)
-	findOne       func(ctx context.Context, userID string, id string) (entity.Account, error)
-	update        func(ctx context.Context, userID string, account entity.Account) error
-	delete        func(ctx context.Context, userID string, id string) error
-	adjustBalance func(ctx context.Context, userID string, accountID string, idempotencyKey string, delta valueobject.Decimal) error
+	create  func(ctx context.Context, userID string, account entity.Account) error
+	find    func(ctx context.Context, userID string, query port.AccountQuery) (port.AccountPage, error)
+	findOne func(ctx context.Context, userID string, id string) (entity.Account, error)
+	update  func(ctx context.Context, userID string, account entity.Account) error
+	delete  func(ctx context.Context, userID string, id string) error
 }
 
 func (f *stubAccountRepository) Create(ctx context.Context, userID string, account entity.Account) error {
@@ -43,16 +41,6 @@ func (f *stubAccountRepository) Update(ctx context.Context, userID string, accou
 
 func (f *stubAccountRepository) Delete(ctx context.Context, userID string, id string) error {
 	return f.delete(ctx, userID, id)
-}
-
-func (f *stubAccountRepository) AdjustBalance(
-	ctx context.Context,
-	userID string,
-	accountID string,
-	idempotencyKey string,
-	delta valueobject.Decimal,
-) error {
-	return f.adjustBalance(ctx, userID, accountID, idempotencyKey, delta)
 }
 
 func newRetryRepository(inner port.AccountRepository) *RetryAccountRepository {
@@ -507,96 +495,6 @@ func TestRetryAccountRepository_Delete(t *testing.T) {
 		repository := newRetryRepository(inner)
 
 		err := repository.Delete(context.Background(), "user-1", "account-1")
-
-		if !errors.Is(err, port.ErrAccountNotFound) {
-			t.Errorf("got %v, want %v", err, port.ErrAccountNotFound)
-		}
-
-		if calls != 1 {
-			t.Errorf("got %d calls, want %d", calls, 1)
-		}
-	})
-}
-
-func TestRetryAccountRepository_AdjustBalance(t *testing.T) {
-	delta, err := valueobject.NewDecimal("50")
-	if err != nil {
-		t.Fatalf("new decimal: %v", err)
-	}
-
-	t.Run("success first attempt", func(t *testing.T) {
-		calls := 0
-		inner := &stubAccountRepository{
-			adjustBalance: func(
-				ctx context.Context,
-				userID string,
-				accountID string,
-				idempotencyKey string,
-				delta valueobject.Decimal,
-			) error {
-				calls++
-				return nil
-			},
-		}
-
-		repository := newRetryRepository(inner)
-
-		if err := repository.AdjustBalance(context.Background(), "user-1", "account-1", "key-1", delta); err != nil {
-			t.Errorf("got %v, want %v", err, nil)
-		}
-
-		if calls != 1 {
-			t.Errorf("got %d calls, want %d", calls, 1)
-		}
-	})
-
-	t.Run("retryable then success", func(t *testing.T) {
-		calls := 0
-		inner := &stubAccountRepository{
-			adjustBalance: func(
-				ctx context.Context,
-				userID string,
-				accountID string,
-				idempotencyKey string,
-				delta valueobject.Decimal,
-			) error {
-				calls++
-				if calls == 1 {
-					return errors.New("boom")
-				}
-				return nil
-			},
-		}
-
-		repository := newRetryRepository(inner)
-
-		if err := repository.AdjustBalance(context.Background(), "user-1", "account-1", "key-1", delta); err != nil {
-			t.Errorf("got %v, want %v", err, nil)
-		}
-
-		if calls != 2 {
-			t.Errorf("got %d calls, want %d", calls, 2)
-		}
-	})
-
-	t.Run("non-retryable returns immediately", func(t *testing.T) {
-		calls := 0
-		inner := &stubAccountRepository{
-			adjustBalance: func(
-				ctx context.Context,
-				userID string,
-				accountID string,
-				idempotencyKey string,
-				delta valueobject.Decimal,
-			) error {
-				calls++
-				return port.ErrAccountNotFound
-			},
-		}
-
-		repository := newRetryRepository(inner)
-
-		err := repository.AdjustBalance(context.Background(), "user-1", "account-1", "key-1", delta)
 
 		if !errors.Is(err, port.ErrAccountNotFound) {
 			t.Errorf("got %v, want %v", err, port.ErrAccountNotFound)
