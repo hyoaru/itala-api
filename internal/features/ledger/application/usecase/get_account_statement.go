@@ -15,8 +15,13 @@ type GetAccountStatementRequest struct {
 	Cursor    *string
 }
 
+type StatementEntryItem struct {
+	Entry   entity.AccountStatementEntry
+	Account *entity.DisplayAccount
+}
+
 type GetAccountStatementResponse struct {
-	Entries    []entity.AccountStatementEntry
+	Items      []StatementEntryItem
 	NextCursor *string
 }
 
@@ -65,8 +70,26 @@ func (u *GetAccountStatement) Execute(
 		return GetAccountStatementResponse{}, err
 	}
 
+	accountIDs := make([]string, 0, len(page.Entries))
+	for _, entry := range page.Entries {
+		accountIDs = append(accountIDs, entry.AccountID)
+	}
+
+	displayAccounts, err := resolveDisplayAccounts(ctx, u.accountRepository, request.UserID, accountIDs)
+	if err != nil {
+		return GetAccountStatementResponse{}, err
+	}
+
+	items := make([]StatementEntryItem, 0, len(page.Entries))
+	for _, entry := range page.Entries {
+		items = append(items, StatementEntryItem{
+			Entry:   entry,
+			Account: displayAccounts[entry.AccountID],
+		})
+	}
+
 	return GetAccountStatementResponse{
-		Entries:    page.Entries,
+		Items:      items,
 		NextCursor: page.NextCursor,
 	}, nil
 }

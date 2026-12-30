@@ -126,6 +126,34 @@ func (r *RetryAccountRepository) FindOne(ctx context.Context, userID string, id 
 	return entity.Account{}, err
 }
 
+func (r *RetryAccountRepository) FindByIDs(ctx context.Context, userID string, ids []string) (map[string]entity.Account, error) {
+	var (
+		accounts map[string]entity.Account
+		err      error
+	)
+
+	for attempt := int8(0); attempt < r.maxAttempts; attempt++ {
+		accounts, err = r.inner.FindByIDs(ctx, userID, ids)
+		if err == nil {
+			return accounts, nil
+		}
+
+		if !isRetryable(err) {
+			return nil, err
+		}
+
+		if attempt == r.maxAttempts-1 {
+			break
+		}
+
+		if err = sleep(ctx, r.backoff(attempt)); err != nil {
+			return nil, err
+		}
+	}
+
+	return nil, err
+}
+
 func (r *RetryAccountRepository) Update(ctx context.Context, userID string, account entity.Account) error {
 	var err error
 	for attempt := int8(0); attempt < r.maxAttempts; attempt++ {

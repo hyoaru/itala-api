@@ -15,9 +15,10 @@ type detailQuery struct {
 }
 
 type detailPostingResponse struct {
-	ID        string `json:"id"`
-	AccountID string `json:"account_id"`
-	Amount    string `json:"amount"`
+	ID        string                  `json:"id"`
+	AccountID string                  `json:"account_id"`
+	Account   *displayAccountResponse `json:"account,omitempty"`
+	Amount    string                  `json:"amount"`
 }
 
 type detailResponse struct {
@@ -53,10 +54,12 @@ func (h *LedgerHandler) Detail(w http.ResponseWriter, r *http.Request) {
 	}
 
 	postings := make([]detailPostingResponse, 0, len(result.Postings))
-	for _, posting := range result.Postings {
+	for _, item := range result.Postings {
+		posting := item.Posting
 		postings = append(postings, detailPostingResponse{
 			ID:        posting.ID,
 			AccountID: posting.AccountID,
+			Account:   newDisplayAccountResponse(item.Account),
 			Amount:    posting.Amount.String(),
 		})
 	}

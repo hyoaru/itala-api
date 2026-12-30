@@ -24,6 +24,12 @@ type fakeAccountRepository struct {
 	findOneErr    error
 	findOneUserID string
 	findOneID     string
+
+	findByIDsCalls  int
+	findByIDsUserID string
+	findByIDsIDs    []string
+	findByIDsErr    error
+	findByIDs       func(ctx context.Context, userID string, ids []string) (map[string]account.Account, error)
 }
 
 func newFakeAccountRepository() *fakeAccountRepository {
@@ -67,6 +73,33 @@ func (f *fakeAccountRepository) FindOne(ctx context.Context, userID string, id s
 	found, ok := f.accounts[userID+"\x00"+id]
 	if !ok {
 		return account.Account{}, account.ErrAccountNotFound
+	}
+
+	return found, nil
+}
+
+func (f *fakeAccountRepository) FindByIDs(
+	ctx context.Context,
+	userID string,
+	ids []string,
+) (map[string]account.Account, error) {
+	f.findByIDsCalls++
+	f.findByIDsUserID = userID
+	f.findByIDsIDs = append([]string(nil), ids...)
+	if f.findByIDs != nil {
+		return f.findByIDs(ctx, userID, ids)
+	}
+	if f.findByIDsErr != nil {
+		return nil, f.findByIDsErr
+	}
+
+	found := make(map[string]account.Account, len(ids))
+	for _, id := range ids {
+		item, ok := f.accounts[userID+"\x00"+id]
+		if !ok {
+			continue
+		}
+		found[id] = item
 	}
 
 	return found, nil

@@ -16,3 +16,8 @@ settings:
   timeout: 0
   followRedirects: true
   maxRedirects: 5
+
+docs: |-
+  Lists the authenticated user's live accounts only, strongly consistent. Tombstoned
+  (deleted) accounts stay hidden here and on the dashboard; transaction reads (L2/L3/L4/L6)
+  resolve their display metadata directly from the Account item for history display.

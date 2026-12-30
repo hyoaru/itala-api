@@ -30,6 +30,10 @@ func (c *DecoratedAccountRepository) FindOne(ctx context.Context, userID string,
 	return c.inner.FindOne(ctx, userID, id)
 }
 
+func (c *DecoratedAccountRepository) FindByIDs(ctx context.Context, userID string, ids []string) (map[string]entity.Account, error) {
+	return c.inner.FindByIDs(ctx, userID, ids)
+}
+
 func (c *DecoratedAccountRepository) Update(ctx context.Context, userID string, account entity.Account) error {
 	return c.inner.Update(ctx, userID, account)
 }

@@ -12,11 +12,12 @@ import (
 
 type stubAccountRepository struct {
 	port.AccountRepository
-	create  func(ctx context.Context, userID string, account entity.Account) error
-	find    func(ctx context.Context, userID string, query port.AccountQuery) (port.AccountPage, error)
-	findOne func(ctx context.Context, userID string, id string) (entity.Account, error)
-	update  func(ctx context.Context, userID string, account entity.Account) error
-	delete  func(ctx context.Context, userID string, id string) error
+	create    func(ctx context.Context, userID string, account entity.Account) error
+	find      func(ctx context.Context, userID string, query port.AccountQuery) (port.AccountPage, error)
+	findOne   func(ctx context.Context, userID string, id string) (entity.Account, error)
+	findByIDs func(ctx context.Context, userID string, ids []string) (map[string]entity.Account, error)
+	update    func(ctx context.Context, userID string, account entity.Account) error
+	delete    func(ctx context.Context, userID string, id string) error
 }
 
 func (f *stubAccountRepository) Create(ctx context.Context, userID string, account entity.Account) error {
@@ -33,6 +34,14 @@ func (f *stubAccountRepository) Find(
 
 func (f *stubAccountRepository) FindOne(ctx context.Context, userID string, id string) (entity.Account, error) {
 	return f.findOne(ctx, userID, id)
+}
+
+func (f *stubAccountRepository) FindByIDs(
+	ctx context.Context,
+	userID string,
+	ids []string,
+) (map[string]entity.Account, error) {
+	return f.findByIDs(ctx, userID, ids)
 }
 
 func (f *stubAccountRepository) Update(ctx context.Context, userID string, account entity.Account) error {
@@ -368,6 +377,34 @@ func TestRetryAccountRepository_FindOne(t *testing.T) {
 
 		if calls != 1 {
 			t.Errorf("got %d calls, want %d", calls, 1)
+		}
+	})
+}
+
+func TestRetryAccountRepository_FindByIDs(t *testing.T) {
+	t.Run("retryable then success", func(t *testing.T) {
+		calls := 0
+		inner := &stubAccountRepository{
+			findByIDs: func(ctx context.Context, userID string, ids []string) (map[string]entity.Account, error) {
+				calls++
+				if calls == 1 {
+					return nil, errors.New("boom")
+				}
+				return map[string]entity.Account{"account-1": {ID: "account-1"}}, nil
+			},
+		}
+
+		repository := newRetryRepository(inner)
+
+		got, err := repository.FindByIDs(context.Background(), "user-1", []string{"account-1"})
+		if err != nil {
+			t.Fatalf("got %v, want %v", err, nil)
+		}
+		if got["account-1"].ID != "account-1" {
+			t.Errorf("got %+v, want account-1", got)
+		}
+		if calls != 2 {
+			t.Errorf("got %d calls, want %d", calls, 2)
 		}
 	})
 }

@@ -16,19 +16,20 @@ type reversedQuery struct {
 }
 
 type reversedRowResponse struct {
-	ID                      string             `json:"id"`
-	TransactionID           string             `json:"transaction_id"`
-	Description             string             `json:"description"`
-	OccurredAt              time.Time          `json:"occurred_at"`
-	DisplayAmount           string             `json:"display_amount"`
-	DisplayAccountID        string             `json:"display_account_id"`
-	DisplayKind             ledger.DisplayKind `json:"display_kind"`
-	DisplayAccountCount     int                `json:"display_account_count"`
-	RowType                 string             `json:"row_type"`
-	ReversedByTransactionID string             `json:"reversed_by_transaction_id,omitempty"`
-	ReversedByOccurredAt    *time.Time         `json:"reversed_by_occurred_at,omitempty"`
-	ReversesTransactionID   string             `json:"reverses_transaction_id,omitempty"`
-	ReversesOccurredAt      *time.Time         `json:"reverses_occurred_at,omitempty"`
+	ID                      string                  `json:"id"`
+	TransactionID           string                  `json:"transaction_id"`
+	Description             string                  `json:"description"`
+	OccurredAt              time.Time               `json:"occurred_at"`
+	DisplayAmount           string                  `json:"display_amount"`
+	DisplayAccountID        string                  `json:"display_account_id"`
+	DisplayAccount          *displayAccountResponse `json:"display_account,omitempty"`
+	DisplayKind             ledger.DisplayKind      `json:"display_kind"`
+	DisplayAccountCount     int                     `json:"display_account_count"`
+	RowType                 string                  `json:"row_type"`
+	ReversedByTransactionID string                  `json:"reversed_by_transaction_id,omitempty"`
+	ReversedByOccurredAt    *time.Time              `json:"reversed_by_occurred_at,omitempty"`
+	ReversesTransactionID   string                  `json:"reverses_transaction_id,omitempty"`
+	ReversesOccurredAt      *time.Time              `json:"reverses_occurred_at,omitempty"`
 }
 
 type reversedResponse struct {
@@ -60,7 +61,8 @@ func (h *LedgerHandler) Reversed(w http.ResponseWriter, r *http.Request) {
 	}
 
 	items := make([]reversedRowResponse, 0, len(result.Rows))
-	for _, row := range result.Rows {
+	for _, item := range result.Rows {
+		row := item.Row
 		items = append(items, reversedRowResponse{
 			ID:                      row.ID,
 			TransactionID:           row.TransactionID,
@@ -68,6 +70,7 @@ func (h *LedgerHandler) Reversed(w http.ResponseWriter, r *http.Request) {
 			OccurredAt:              row.OccurredAt,
 			DisplayAmount:           row.DisplayAmount.String(),
 			DisplayAccountID:        row.DisplayAccountID,
+			DisplayAccount:          newDisplayAccountResponse(item.DisplayAccount),
 			DisplayKind:             row.DisplayKind,
 			DisplayAccountCount:     row.DisplayAccountCount,
 			RowType:                 row.RowType,

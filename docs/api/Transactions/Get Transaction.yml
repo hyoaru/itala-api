@@ -33,3 +33,13 @@ docs: |-
   `occurred_at`). A reversal is fetched the same way and returns reversed postings plus
   `reverses_transaction_id` and `reverses_occurred_at` (the original's `occurred_at`).
   Missing links are omitted.
+
+  Each posting (`id`, `account_id`, `amount`) also carries `account` metadata resolved
+  strongly consistently from the Account item for `account_id` (including tombstoned
+  accounts):
+  `{"id":"cash-id","name":"Cash","type":"asset","icon":"cash"}`.
+  `type` is `asset|liability|income|expense`; `icon` is the stored override key only and
+  is omitted/empty when the type default applies (Asset `wallet`, Liability `card`, Income
+  `briefcase`, Expense `receipt`). If an Account item does not exist, `account` is
+  omitted/null and the UI shows plain "Deleted account"; Detail still returns 200.
+  Metadata is resolved via BatchGetItem (`ConsistentRead=true`, unique ids chunked at 100).

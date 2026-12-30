@@ -16,14 +16,15 @@ type activityQuery struct {
 }
 
 type activityResponseItem struct {
-	ID                  string             `json:"id"`
-	TransactionID       string             `json:"transaction_id"`
-	Description         string             `json:"description"`
-	OccurredAt          time.Time          `json:"occurred_at"`
-	DisplayAmount       string             `json:"display_amount"`
-	DisplayAccountID    string             `json:"display_account_id"`
-	DisplayKind         ledger.DisplayKind `json:"display_kind"`
-	DisplayAccountCount int                `json:"display_account_count"`
+	ID                  string                  `json:"id"`
+	TransactionID       string                  `json:"transaction_id"`
+	Description         string                  `json:"description"`
+	OccurredAt          time.Time               `json:"occurred_at"`
+	DisplayAmount       string                  `json:"display_amount"`
+	DisplayAccountID    string                  `json:"display_account_id"`
+	DisplayAccount      *displayAccountResponse `json:"display_account,omitempty"`
+	DisplayKind         ledger.DisplayKind      `json:"display_kind"`
+	DisplayAccountCount int                     `json:"display_account_count"`
 }
 
 type activityResponse struct {
@@ -54,8 +55,9 @@ func (h *LedgerHandler) Activity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	items := make([]activityResponseItem, 0, len(result.Summaries))
-	for _, summary := range result.Summaries {
+	items := make([]activityResponseItem, 0, len(result.Items))
+	for _, item := range result.Items {
+		summary := item.Summary
 		items = append(items, activityResponseItem{
 			ID:                  summary.ID,
 			TransactionID:       summary.TransactionID,
@@ -63,6 +65,7 @@ func (h *LedgerHandler) Activity(w http.ResponseWriter, r *http.Request) {
 			OccurredAt:          summary.OccurredAt,
 			DisplayAmount:       summary.DisplayAmount.String(),
 			DisplayAccountID:    summary.DisplayAccountID,
+			DisplayAccount:      newDisplayAccountResponse(item.DisplayAccount),
 			DisplayKind:         summary.DisplayKind,
 			DisplayAccountCount: summary.DisplayAccountCount,
 		})

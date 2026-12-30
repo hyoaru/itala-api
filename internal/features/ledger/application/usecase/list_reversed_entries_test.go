@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	account "github.com/hyoaru/itala-api/internal/features/account"
 	port "github.com/hyoaru/itala-api/internal/features/ledger/application/port/ledgerrepository"
 	entity "github.com/hyoaru/itala-api/internal/features/ledger/domain/entity"
 )
@@ -19,7 +20,8 @@ func TestListReversedEntries_Execute(t *testing.T) {
 
 	t.Run("returns empty result", func(t *testing.T) {
 		repository := newFakeTransactionRepository()
-		useCase := NewListReversedEntries(repository)
+		accounts := newFakeAccountRepository()
+		useCase := NewListReversedEntries(repository, accounts)
 
 		got, err := useCase.Execute(context.Background(), ListReversedEntriesRequest{UserID: "user-1", Limit: 40})
 		if err != nil {
@@ -35,11 +37,18 @@ func TestListReversedEntries_Execute(t *testing.T) {
 		if repository.listReversedEntriesCalls != 1 {
 			t.Errorf("got %d list calls, want %d", repository.listReversedEntriesCalls, 1)
 		}
+		if accounts.findByIDsCalls != 0 {
+			t.Errorf("got %d metadata lookups, want %d", accounts.findByIDsCalls, 0)
+		}
 	})
 
 	t.Run("expands each pair into original row then reversal row newest pair first", func(t *testing.T) {
 		nextCursor := "next-cursor"
+		deletedAt := time.Date(2026, 11, 21, 0, 0, 0, 0, time.UTC)
 		repository := newFakeTransactionRepository()
+		accounts := newFakeAccountRepository()
+		accounts.seed("user-1", account.Account{ID: "cash-id", Name: "Cash", Type: "asset", Icon: "cash"})
+		accounts.seed("user-1", account.Account{ID: "old-id", Name: "Old card", Type: "liability", DeletedAt: &deletedAt})
 		repository.listReversedEntriesPage = port.ReversedEntryPage{
 			Entries: []entity.ReversedEntry{
 				{
@@ -53,7 +62,7 @@ func TestListReversedEntries_Execute(t *testing.T) {
 					OriginalDisplayKind:         entity.DisplayKindExpense,
 					OriginalDisplayAccountCount: 2,
 					ReversalDisplayAmount:       mustDecimal(t, "500.00"),
-					ReversalDisplayAccountID:    "cash-id",
+					ReversalDisplayAccountID:    "old-id",
 					ReversalKind:                entity.ReversalKind,
 					ReversalDisplayAccountCount: 2,
 				},
@@ -64,7 +73,7 @@ func TestListReversedEntries_Execute(t *testing.T) {
 					ReversalOccurredAt:          reversalOccurredAt,
 					Description:                 "Weekly groceries",
 					OriginalDisplayAmount:       mustDecimal(t, "-1250.00"),
-					OriginalDisplayAccountID:    "cash-id",
+					OriginalDisplayAccountID:    "missing-id",
 					OriginalDisplayKind:         entity.DisplayKindExpense,
 					OriginalDisplayAccountCount: 2,
 					ReversalDisplayAmount:       mustDecimal(t, "1250.00"),
@@ -75,7 +84,7 @@ func TestListReversedEntries_Execute(t *testing.T) {
 			},
 			NextCursor: &nextCursor,
 		}
-		useCase := NewListReversedEntries(repository)
+		useCase := NewListReversedEntries(repository, accounts)
 
 		got, err := useCase.Execute(context.Background(), ListReversedEntriesRequest{UserID: "user-1", Limit: 40})
 		if err != nil {
@@ -85,12 +94,26 @@ func TestListReversedEntries_Execute(t *testing.T) {
 		if len(got.Rows) != 4 {
 			t.Fatalf("got %d rows, want %d", len(got.Rows), 4)
 		}
-		if got.Rows[0].ID != "orig-2" || got.Rows[1].ID != "rev-2" ||
-			got.Rows[2].ID != "orig-1" || got.Rows[3].ID != "rev-1" {
-			t.Errorf("got row order %q, %q, %q, %q", got.Rows[0].ID, got.Rows[1].ID, got.Rows[2].ID, got.Rows[3].ID)
+		if got.Rows[0].Row.ID != "orig-2" || got.Rows[1].Row.ID != "rev-2" ||
+			got.Rows[2].Row.ID != "orig-1" || got.Rows[3].Row.ID != "rev-1" {
+			t.Errorf("got row order %q, %q, %q, %q", got.Rows[0].Row.ID, got.Rows[1].Row.ID, got.Rows[2].Row.ID, got.Rows[3].Row.ID)
 		}
 
-		original := got.Rows[0]
+		if accounts.findByIDsCalls != 1 {
+			t.Fatalf("got %d metadata lookups, want %d", accounts.findByIDsCalls, 1)
+		}
+		wantIDs := []string{"cash-id", "missing-id", "old-id"}
+		if len(accounts.findByIDsIDs) != len(wantIDs) {
+			t.Fatalf("got lookup ids %v, want %v", accounts.findByIDsIDs, wantIDs)
+		}
+		for index, wantID := range wantIDs {
+			if accounts.findByIDsIDs[index] != wantID {
+				t.Errorf("lookup id %d: got %q, want %q", index, accounts.findByIDsIDs[index], wantID)
+			}
+		}
+
+		originalItem := got.Rows[0]
+		original := originalItem.Row
 		if original.TransactionID != "orig-2" || original.Description != "Newer groceries" {
 			t.Errorf("got original row %+v", original)
 		}
@@ -107,8 +130,12 @@ func TestListReversedEntries_Execute(t *testing.T) {
 			!original.ReversedByOccurredAt.Equal(newerReversalOccurredAt) {
 			t.Errorf("got original link %+v", original)
 		}
+		if originalItem.DisplayAccount == nil || originalItem.DisplayAccount.Name != "Cash" || originalItem.DisplayAccount.Icon != "cash" {
+			t.Errorf("got original metadata %+v", originalItem.DisplayAccount)
+		}
 
-		reversal := got.Rows[1]
+		reversalItem := got.Rows[1]
+		reversal := reversalItem.Row
 		if reversal.TransactionID != "rev-2" || reversal.Description != "Newer groceries" {
 			t.Errorf("got reversal row %+v", reversal)
 		}
@@ -125,6 +152,17 @@ func TestListReversedEntries_Execute(t *testing.T) {
 			!reversal.ReversesOccurredAt.Equal(newerOriginalOccurredAt) {
 			t.Errorf("got reversal link %+v", reversal)
 		}
+		if reversalItem.DisplayAccount == nil || reversalItem.DisplayAccount.Name != "Old card" ||
+			reversalItem.DisplayAccount.Type != "liability" || reversalItem.DisplayAccount.Icon != "" {
+			t.Errorf("got reversal tombstoned metadata %+v", reversalItem.DisplayAccount)
+		}
+
+		if got.Rows[2].DisplayAccount != nil {
+			t.Errorf("got missing metadata %+v, want nil", got.Rows[2].DisplayAccount)
+		}
+		if got.Rows[3].DisplayAccount == nil || got.Rows[3].DisplayAccount.ID != "cash-id" {
+			t.Errorf("got reversal metadata %+v", got.Rows[3].DisplayAccount)
+		}
 		if got.NextCursor == nil || *got.NextCursor != nextCursor {
 			t.Errorf("got cursor %v, want %v", got.NextCursor, nextCursor)
 		}
@@ -132,7 +170,8 @@ func TestListReversedEntries_Execute(t *testing.T) {
 
 	t.Run("writes expected query", func(t *testing.T) {
 		repository := newFakeTransactionRepository()
-		useCase := NewListReversedEntries(repository)
+		accounts := newFakeAccountRepository()
+		useCase := NewListReversedEntries(repository, accounts)
 		cursor := base64.RawURLEncoding.EncodeToString([]byte(`{"PK":"USER#user-1","SK":"REVERSED_ENTRY#2026-11-20T01:41:00Z#orig-1"}`))
 
 		_, err := useCase.Execute(context.Background(), ListReversedEntriesRequest{
@@ -158,7 +197,8 @@ func TestListReversedEntries_Execute(t *testing.T) {
 	t.Run("rejects invalid limit", func(t *testing.T) {
 		for _, limit := range []int32{0, -1, 41} {
 			repository := newFakeTransactionRepository()
-			useCase := NewListReversedEntries(repository)
+			accounts := newFakeAccountRepository()
+			useCase := NewListReversedEntries(repository, accounts)
 
 			_, err := useCase.Execute(context.Background(), ListReversedEntriesRequest{UserID: "user-1", Limit: limit})
 
@@ -182,7 +222,8 @@ func TestListReversedEntries_Execute(t *testing.T) {
 		}
 		for _, cursor := range cursors {
 			repository := newFakeTransactionRepository()
-			useCase := NewListReversedEntries(repository)
+			accounts := newFakeAccountRepository()
+			useCase := NewListReversedEntries(repository, accounts)
 
 			_, err := useCase.Execute(context.Background(), ListReversedEntriesRequest{
 				UserID: "user-1",
@@ -202,8 +243,38 @@ func TestListReversedEntries_Execute(t *testing.T) {
 	t.Run("repository error propagates", func(t *testing.T) {
 		boom := errors.New("boom")
 		repository := newFakeTransactionRepository()
+		accounts := newFakeAccountRepository()
 		repository.listReversedEntriesErr = boom
-		useCase := NewListReversedEntries(repository)
+		useCase := NewListReversedEntries(repository, accounts)
+
+		_, err := useCase.Execute(context.Background(), ListReversedEntriesRequest{UserID: "user-1", Limit: 40})
+
+		if !errors.Is(err, boom) {
+			t.Errorf("got %v, want %v", err, boom)
+		}
+	})
+
+	t.Run("metadata lookup error propagates", func(t *testing.T) {
+		boom := errors.New("boom")
+		repository := newFakeTransactionRepository()
+		accounts := newFakeAccountRepository()
+		repository.listReversedEntriesPage = port.ReversedEntryPage{
+			Entries: []entity.ReversedEntry{
+				{
+					OriginalID:               "orig-1",
+					OriginalOccurredAt:       originalOccurredAt,
+					ReversalID:               "rev-1",
+					ReversalOccurredAt:       reversalOccurredAt,
+					Description:              "Weekly groceries",
+					OriginalDisplayAmount:    mustDecimal(t, "-1250"),
+					OriginalDisplayAccountID: "cash-id",
+					ReversalDisplayAmount:    mustDecimal(t, "1250"),
+					ReversalDisplayAccountID: "cash-id",
+				},
+			},
+		}
+		accounts.findByIDsErr = boom
+		useCase := NewListReversedEntries(repository, accounts)
 
 		_, err := useCase.Execute(context.Background(), ListReversedEntriesRequest{UserID: "user-1", Limit: 40})
 

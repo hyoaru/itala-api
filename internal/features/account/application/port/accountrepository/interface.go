@@ -20,6 +20,7 @@ type AccountRepository interface {
 	Create(ctx context.Context, userID string, account entity.Account) error
 	Find(ctx context.Context, userID string, query AccountQuery) (AccountPage, error)
 	FindOne(ctx context.Context, userID string, id string) (entity.Account, error)
+	FindByIDs(ctx context.Context, userID string, ids []string) (map[string]entity.Account, error)
 	Update(ctx context.Context, userID string, account entity.Account) error
 	Delete(ctx context.Context, userID string, id string) error
 }

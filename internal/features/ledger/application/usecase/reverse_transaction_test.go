@@ -320,7 +320,7 @@ func TestReverseTransaction_Execute(t *testing.T) {
 			t.Errorf("got entries %v, want empty", fixture.entries)
 		}
 
-		detail, err := NewGetTransaction(fixture.transactions).Execute(context.Background(), GetTransactionRequest{
+		detail, err := NewGetTransaction(fixture.transactions, fixture.accounts).Execute(context.Background(), GetTransactionRequest{
 			UserID:     "user-1",
 			ID:         "orig-id",
 			OccurredAt: "2026-11-20T09:41:00+08:00",
@@ -586,15 +586,15 @@ func TestReverseTransaction_Execute(t *testing.T) {
 			t.Fatalf("reverse: got %v, want %v", err, nil)
 		}
 
-		activity, err := NewListActivity(fixture.transactions).Execute(context.Background(), ListActivityRequest{
+		activity, err := NewListActivity(fixture.transactions, fixture.accounts).Execute(context.Background(), ListActivityRequest{
 			UserID: "user-1",
 			Limit:  40,
 		})
 		if err != nil {
 			t.Fatalf("activity: got %v, want %v", err, nil)
 		}
-		if len(activity.Summaries) != 0 {
-			t.Errorf("got %d activity summaries, want 0", len(activity.Summaries))
+		if len(activity.Items) != 0 {
+			t.Errorf("got %d activity items, want 0", len(activity.Items))
 		}
 
 		statement, err := NewGetAccountStatement(fixture.transactions, fixture.accounts).Execute(
@@ -604,8 +604,8 @@ func TestReverseTransaction_Execute(t *testing.T) {
 		if err != nil {
 			t.Fatalf("statement: got %v, want %v", err, nil)
 		}
-		if len(statement.Entries) != 0 {
-			t.Errorf("got %d statement entries, want 0", len(statement.Entries))
+		if len(statement.Items) != 0 {
+			t.Errorf("got %d statement entries, want 0", len(statement.Items))
 		}
 
 		balanceRepository := newFakeBalanceRepository()
@@ -625,7 +625,7 @@ func TestReverseTransaction_Execute(t *testing.T) {
 			}
 		}
 
-		reversed, err := NewListReversedEntries(fixture.transactions).Execute(context.Background(), ListReversedEntriesRequest{
+		reversed, err := NewListReversedEntries(fixture.transactions, fixture.accounts).Execute(context.Background(), ListReversedEntriesRequest{
 			UserID: "user-1",
 			Limit:  40,
 		})
@@ -636,7 +636,8 @@ func TestReverseTransaction_Execute(t *testing.T) {
 			t.Fatalf("got %d reversed rows, want %d", len(reversed.Rows), 2)
 		}
 
-		original := reversed.Rows[0]
+		originalItem := reversed.Rows[0]
+		original := originalItem.Row
 		wantOriginalOccurredAt := time.Date(2026, 11, 20, 1, 41, 0, 0, time.UTC)
 		wantReversalOccurredAt := time.Date(2026, 12, 2, 10, 15, 0, 0, time.UTC)
 		if original.ID != "orig-id" || original.TransactionID != "orig-id" || original.RowType != entity.ReversedRowTypeOriginal {
@@ -653,8 +654,12 @@ func TestReverseTransaction_Execute(t *testing.T) {
 			!original.ReversedByOccurredAt.Equal(wantReversalOccurredAt) {
 			t.Errorf("got original row reversal link %+v", original)
 		}
+		if originalItem.DisplayAccount == nil || originalItem.DisplayAccount.Name != "Cash" {
+			t.Errorf("got original metadata %+v", originalItem.DisplayAccount)
+		}
 
-		reversal := reversed.Rows[1]
+		reversalItem := reversed.Rows[1]
+		reversal := reversalItem.Row
 		if reversal.ID != first.ID || reversal.TransactionID != first.ID ||
 			reversal.RowType != entity.ReversedRowTypeReversal {
 			t.Errorf("got reversal row %+v", reversal)
@@ -669,6 +674,9 @@ func TestReverseTransaction_Execute(t *testing.T) {
 		if reversal.ReversesTransactionID != "orig-id" || reversal.ReversesOccurredAt == nil ||
 			!reversal.ReversesOccurredAt.Equal(wantOriginalOccurredAt) {
 			t.Errorf("got reversal row original link %+v", reversal)
+		}
+		if reversalItem.DisplayAccount == nil || reversalItem.DisplayAccount.Name != "Cash" {
+			t.Errorf("got reversal metadata %+v", reversalItem.DisplayAccount)
 		}
 	})
 

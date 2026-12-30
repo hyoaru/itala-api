@@ -3,6 +3,7 @@ package account
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ type fakeDynamoDBClient struct {
 	transactWriteItems func(ctx context.Context, input *dynamodbclient.TransactWriteItemsInput) error
 	query              func(ctx context.Context, input *dynamodbclient.QueryInput, output any) (dynamodbclient.QueryOutput, error)
 	getItem            func(ctx context.Context, input *dynamodbclient.GetItemInput, output any) error
+	batchGetItem       func(ctx context.Context, input *dynamodbclient.BatchGetItemInput, output any) error
 	updateItem         func(ctx context.Context, input *dynamodbclient.UpdateItemInput) error
 }
 
@@ -29,6 +31,14 @@ func (f *fakeDynamoDBClient) Query(ctx context.Context, input *dynamodbclient.Qu
 
 func (f *fakeDynamoDBClient) GetItem(ctx context.Context, input *dynamodbclient.GetItemInput, output any) error {
 	return f.getItem(ctx, input, output)
+}
+
+func (f *fakeDynamoDBClient) BatchGetItem(
+	ctx context.Context,
+	input *dynamodbclient.BatchGetItemInput,
+	output any,
+) error {
+	return f.batchGetItem(ctx, input, output)
 }
 
 func (f *fakeDynamoDBClient) UpdateItem(ctx context.Context, input *dynamodbclient.UpdateItemInput) error {
@@ -794,6 +804,160 @@ func TestFindAccountItem_toDomain(t *testing.T) {
 
 		if _, err := item.toDomain(); err == nil {
 			t.Error("got nil error, want non-nil")
+		}
+	})
+}
+
+func TestDynamoDBAccountRepository_FindByIDs(t *testing.T) {
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+
+	t.Run("batch gets unique ids strongly consistently and includes tombstones", func(t *testing.T) {
+		var captured *dynamodbclient.BatchGetItemInput
+		deletedAt := now.Add(time.Hour)
+		live := testAccount(now)
+		live.ID = "live-id"
+		deleted := testAccount(now)
+		deleted.ID = "deleted-id"
+		deleted.DeletedAt = &deletedAt
+		client := &fakeDynamoDBClient{
+			batchGetItem: func(ctx context.Context, input *dynamodbclient.BatchGetItemInput, output any) error {
+				captured = input
+				items := output.(*[]findAccountItem)
+				*items = []findAccountItem{testAccountItem(live), testAccountItem(deleted)}
+				return nil
+			},
+		}
+		repository := NewDynamoDBAccountRepository(client, "table")
+
+		got, err := repository.FindByIDs(context.Background(), "user-1", []string{"live-id", "deleted-id", "live-id", ""})
+		if err != nil {
+			t.Fatalf("got %v, want %v", err, nil)
+		}
+
+		if captured == nil {
+			t.Fatal("got nil batch get input, want non-nil")
+		}
+		if captured.TableName != "table" {
+			t.Errorf("got table %q, want %q", captured.TableName, "table")
+		}
+		if captured.ConsistentRead == nil || !*captured.ConsistentRead {
+			t.Errorf("got consistent read %v, want true", captured.ConsistentRead)
+		}
+		if len(captured.Keys) != 2 {
+			t.Fatalf("got %d keys, want %d", len(captured.Keys), 2)
+		}
+		if captured.Keys[0]["PK"] != "USER#user-1" || captured.Keys[0]["SK"] != "ACCOUNT#live-id" {
+			t.Errorf("got first key %v", captured.Keys[0])
+		}
+		if captured.Keys[1]["PK"] != "USER#user-1" || captured.Keys[1]["SK"] != "ACCOUNT#deleted-id" {
+			t.Errorf("got second key %v", captured.Keys[1])
+		}
+		if len(got) != 2 {
+			t.Fatalf("got %d accounts, want %d", len(got), 2)
+		}
+		if got["live-id"].ID != "live-id" || got["live-id"].Name != "Cash" {
+			t.Errorf("got live account %+v", got["live-id"])
+		}
+		if got["deleted-id"].DeletedAt == nil || !got["deleted-id"].DeletedAt.Equal(deletedAt) {
+			t.Errorf("got tombstoned account %+v, want deleted_at %v", got["deleted-id"], deletedAt)
+		}
+	})
+
+	t.Run("omits missing account items without error", func(t *testing.T) {
+		live := testAccount(now)
+		live.ID = "live-id"
+		client := &fakeDynamoDBClient{
+			batchGetItem: func(ctx context.Context, input *dynamodbclient.BatchGetItemInput, output any) error {
+				items := output.(*[]findAccountItem)
+				*items = []findAccountItem{testAccountItem(live)}
+				return nil
+			},
+		}
+		repository := NewDynamoDBAccountRepository(client, "table")
+
+		got, err := repository.FindByIDs(context.Background(), "user-1", []string{"live-id", "missing-id"})
+		if err != nil {
+			t.Fatalf("got %v, want %v", err, nil)
+		}
+		if len(got) != 1 || got["live-id"].ID != "live-id" {
+			t.Errorf("got %+v, want only live-id", got)
+		}
+		if _, exists := got["missing-id"]; exists {
+			t.Error("got missing-id in map, want omitted")
+		}
+	})
+
+	t.Run("chunks more than 100 unique ids with strong reads", func(t *testing.T) {
+		var calls []*dynamodbclient.BatchGetItemInput
+		client := &fakeDynamoDBClient{
+			batchGetItem: func(ctx context.Context, input *dynamodbclient.BatchGetItemInput, output any) error {
+				calls = append(calls, input)
+				return nil
+			},
+		}
+		repository := NewDynamoDBAccountRepository(client, "table")
+		ids := make([]string, 0, 205)
+		for index := 0; index < 205; index++ {
+			ids = append(ids, fmt.Sprintf("account-%03d", index))
+		}
+		ids = append(ids, "account-000")
+
+		got, err := repository.FindByIDs(context.Background(), "user-1", ids)
+		if err != nil {
+			t.Fatalf("got %v, want %v", err, nil)
+		}
+		if len(got) != 0 {
+			t.Errorf("got %d accounts, want 0", len(got))
+		}
+		if len(calls) != 3 {
+			t.Fatalf("got %d batch calls, want %d", len(calls), 3)
+		}
+		wantSizes := []int{100, 100, 5}
+		for index, call := range calls {
+			if call.ConsistentRead == nil || !*call.ConsistentRead {
+				t.Errorf("call %d: got consistent read %v, want true", index, call.ConsistentRead)
+			}
+			if len(call.Keys) != wantSizes[index] {
+				t.Errorf("call %d: got %d keys, want %d", index, len(call.Keys), wantSizes[index])
+			}
+		}
+	})
+
+	t.Run("empty ids skips batch get", func(t *testing.T) {
+		calls := 0
+		client := &fakeDynamoDBClient{
+			batchGetItem: func(ctx context.Context, input *dynamodbclient.BatchGetItemInput, output any) error {
+				calls++
+				return nil
+			},
+		}
+		repository := NewDynamoDBAccountRepository(client, "table")
+
+		got, err := repository.FindByIDs(context.Background(), "user-1", []string{})
+		if err != nil {
+			t.Fatalf("got %v, want %v", err, nil)
+		}
+		if len(got) != 0 {
+			t.Errorf("got %+v, want empty map", got)
+		}
+		if calls != 0 {
+			t.Errorf("got %d calls, want %d", calls, 0)
+		}
+	})
+
+	t.Run("batch get error wrapped", func(t *testing.T) {
+		boom := errors.New("boom")
+		client := &fakeDynamoDBClient{
+			batchGetItem: func(ctx context.Context, input *dynamodbclient.BatchGetItemInput, output any) error {
+				return boom
+			},
+		}
+		repository := NewDynamoDBAccountRepository(client, "table")
+
+		_, err := repository.FindByIDs(context.Background(), "user-1", []string{"account-1"})
+
+		if !errors.Is(err, boom) {
+			t.Errorf("got %v, want %v", err, boom)
 		}
 	})
 }

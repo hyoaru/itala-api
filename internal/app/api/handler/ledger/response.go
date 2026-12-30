@@ -9,6 +9,26 @@ import (
 	"github.com/hyoaru/itala-api/internal/features/ledger"
 )
 
+type displayAccountResponse struct {
+	ID   string              `json:"id"`
+	Name string              `json:"name"`
+	Type account.AccountType `json:"type"`
+	Icon account.AccountIcon `json:"icon,omitempty"`
+}
+
+func newDisplayAccountResponse(displayAccount *ledger.DisplayAccount) *displayAccountResponse {
+	if displayAccount == nil {
+		return nil
+	}
+
+	return &displayAccountResponse{
+		ID:   displayAccount.ID,
+		Name: displayAccount.Name,
+		Type: displayAccount.Type,
+		Icon: displayAccount.Icon,
+	}
+}
+
 func writeRecordTransactionError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ledger.ErrInvalidDescription),

@@ -28,3 +28,21 @@ settings:
   timeout: 0
   followRedirects: true
   maxRedirects: 5
+
+docs: |-
+  Lists one account's statement entries newest first
+  (`ACCOUNT_STATEMENT_ENTRY#<account_id>#` descending, strong read). `limit` is 1..40
+  (default 40); `cursor` is the base64 JSON `next_cursor` from the previous page.
+  404 when the account is missing or deleted (tombstoned accounts stay hidden from
+  account endpoints per A5).
+
+  Each item has `id`, `transaction_id`, `account_id`, `account`, `amount` (signed decimal
+  string), `description`, and `transaction_occurred_at` (ISO 8601 date-time).
+  `account` is the entry account's display metadata resolved strongly consistently from
+  the Account item (same shape as transaction read metadata):
+  `{"id":"cash-id","name":"Cash","type":"asset","icon":"cash"}`.
+  `type` is `asset|liability|income|expense`; `icon` is the stored override key only and
+  is omitted/empty when the type default applies (Asset `wallet`, Liability `card`, Income
+  `briefcase`, Expense `receipt`). If the Account item is missing, `account` is
+  omitted/null (UI plain "Deleted account" fallback). Metadata uses BatchGetItem
+  (`ConsistentRead=true`, unique ids chunked at 100).

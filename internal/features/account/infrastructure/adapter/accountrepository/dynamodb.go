@@ -226,6 +226,48 @@ func (r *DynamoDBAccountRepository) FindOne(ctx context.Context, userID string, 
 	return account, nil
 }
 
+func (r *DynamoDBAccountRepository) FindByIDs(ctx context.Context, userID string, ids []string) (map[string]entity.Account, error) {
+	accounts := make(map[string]entity.Account, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	keys := make([]map[string]any, 0, len(ids))
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		keys = append(keys, map[string]any{
+			"PK": fmt.Sprintf("USER#%s", userID),
+			"SK": fmt.Sprintf("ACCOUNT#%s", id),
+		})
+	}
+
+	for start := 0; start < len(keys); start += 100 {
+		end := min(start+100, len(keys))
+		var items []findAccountItem
+		err := r.client.BatchGetItem(ctx, &dynamodbclient.BatchGetItemInput{
+			TableName:      r.tableName,
+			Keys:           keys[start:end],
+			ConsistentRead: aws.Bool(true),
+		}, &items)
+		if err != nil {
+			return nil, fmt.Errorf("find accounts by ids: %w", err)
+		}
+
+		for _, item := range items {
+			account, err := item.toDomain()
+			if err != nil {
+				return nil, fmt.Errorf("parse account: %w", err)
+			}
+			accounts[account.ID] = account
+		}
+	}
+
+	return accounts, nil
+}
+
 func (r *DynamoDBAccountRepository) Update(ctx context.Context, userID string, account entity.Account) error {
 	current, err := r.FindOne(ctx, userID, account.ID)
 	if err != nil {

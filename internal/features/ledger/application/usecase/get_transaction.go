@@ -3,6 +3,7 @@ package ledger
 import (
 	"context"
 
+	account "github.com/hyoaru/itala-api/internal/features/account"
 	port "github.com/hyoaru/itala-api/internal/features/ledger/application/port/ledgerrepository"
 	entity "github.com/hyoaru/itala-api/internal/features/ledger/domain/entity"
 )
@@ -13,17 +14,29 @@ type GetTransactionRequest struct {
 	OccurredAt string
 }
 
+type TransactionPostingItem struct {
+	Posting entity.Posting
+	Account *entity.DisplayAccount
+}
+
 type GetTransactionResponse struct {
 	Transaction entity.Transaction
-	Postings    []entity.Posting
+	Postings    []TransactionPostingItem
 }
 
 type GetTransaction struct {
 	transactionRepository port.TransactionRepository
+	accountRepository     account.AccountRepository
 }
 
-func NewGetTransaction(transactionRepository port.TransactionRepository) *GetTransaction {
-	return &GetTransaction{transactionRepository: transactionRepository}
+func NewGetTransaction(
+	transactionRepository port.TransactionRepository,
+	accountRepository account.AccountRepository,
+) *GetTransaction {
+	return &GetTransaction{
+		transactionRepository: transactionRepository,
+		accountRepository:     accountRepository,
+	}
 }
 
 func (u *GetTransaction) Execute(ctx context.Context, request GetTransactionRequest) (GetTransactionResponse, error) {
@@ -37,8 +50,26 @@ func (u *GetTransaction) Execute(ctx context.Context, request GetTransactionRequ
 		return GetTransactionResponse{}, err
 	}
 
+	accountIDs := make([]string, 0, len(detail.Postings))
+	for _, posting := range detail.Postings {
+		accountIDs = append(accountIDs, posting.AccountID)
+	}
+
+	displayAccounts, err := resolveDisplayAccounts(ctx, u.accountRepository, request.UserID, accountIDs)
+	if err != nil {
+		return GetTransactionResponse{}, err
+	}
+
+	postings := make([]TransactionPostingItem, 0, len(detail.Postings))
+	for _, posting := range detail.Postings {
+		postings = append(postings, TransactionPostingItem{
+			Posting: posting,
+			Account: displayAccounts[posting.AccountID],
+		})
+	}
+
 	return GetTransactionResponse{
 		Transaction: detail.Transaction,
-		Postings:    detail.Postings,
+		Postings:    postings,
 	}, nil
 }

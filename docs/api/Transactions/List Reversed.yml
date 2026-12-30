@@ -42,6 +42,16 @@ docs: |-
     `display_account_id`, `display_kind = "reversal"`, `display_account_count`,
     `reverses_transaction_id` + `reverses_occurred_at` link to the original.
 
+  Each row also carries `display_account` metadata resolved strongly consistently from the
+  Account item for that row's `display_account_id` (original row uses original display
+  account, reversal row uses reversal display account; tombstoned accounts included):
+  `{"id":"cash-id","name":"Cash","type":"asset","icon":"cash"}`.
+  `type` is `asset|liability|income|expense`; `icon` is the stored override key only and
+  is omitted/empty when the type default applies (Asset `wallet`, Liability `card`, Income
+  `briefcase`, Expense `receipt`). If the Account item is missing, `display_account` is
+  omitted/null and the UI shows plain "Deleted account". Unique account ids across the
+  page are resolved via BatchGetItem (`ConsistentRead=true`, chunked at 100).
+
   Clients render meta labels from the link timestamps: original `Reversed <date>` using
   `reversed_by_occurred_at`, reversal `Reversal of <date>` using `reverses_occurred_at`.
   Both rows stay out of All activity, statements, dashboard and balances.

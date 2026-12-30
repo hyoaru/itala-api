@@ -56,6 +56,19 @@ func (c *LoggingAccountRepository) FindOne(ctx context.Context, userID string, i
 	return result, nil
 }
 
+func (c *LoggingAccountRepository) FindByIDs(ctx context.Context, userID string, ids []string) (map[string]entity.Account, error) {
+	logger.Debug("Finding accounts by ids", "count", len(ids))
+
+	result, err := c.inner.FindByIDs(ctx, userID, ids)
+	if err != nil {
+		logger.Warn("Failed to find accounts by ids", "error", err)
+		return result, err
+	}
+
+	logger.Info("Accounts found by ids", "count", len(result))
+	return result, nil
+}
+
 func (c *LoggingAccountRepository) Update(ctx context.Context, userID string, account entity.Account) error {
 	logger.Debug("Updating account", "id", account.ID)
 

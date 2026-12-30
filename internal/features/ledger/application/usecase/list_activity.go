@@ -3,6 +3,7 @@ package ledger
 import (
 	"context"
 
+	account "github.com/hyoaru/itala-api/internal/features/account"
 	port "github.com/hyoaru/itala-api/internal/features/ledger/application/port/ledgerrepository"
 	entity "github.com/hyoaru/itala-api/internal/features/ledger/domain/entity"
 )
@@ -13,17 +14,29 @@ type ListActivityRequest struct {
 	Cursor *string
 }
 
+type ActivityItem struct {
+	Summary        entity.TransactionSummary
+	DisplayAccount *entity.DisplayAccount
+}
+
 type ListActivityResponse struct {
-	Summaries  []entity.TransactionSummary
+	Items      []ActivityItem
 	NextCursor *string
 }
 
 type ListActivity struct {
 	transactionRepository port.TransactionRepository
+	accountRepository     account.AccountRepository
 }
 
-func NewListActivity(transactionRepository port.TransactionRepository) *ListActivity {
-	return &ListActivity{transactionRepository: transactionRepository}
+func NewListActivity(
+	transactionRepository port.TransactionRepository,
+	accountRepository account.AccountRepository,
+) *ListActivity {
+	return &ListActivity{
+		transactionRepository: transactionRepository,
+		accountRepository:     accountRepository,
+	}
 }
 
 func (u *ListActivity) Execute(ctx context.Context, request ListActivityRequest) (ListActivityResponse, error) {
@@ -45,8 +58,26 @@ func (u *ListActivity) Execute(ctx context.Context, request ListActivityRequest)
 		return ListActivityResponse{}, err
 	}
 
+	accountIDs := make([]string, 0, len(page.Summaries))
+	for _, summary := range page.Summaries {
+		accountIDs = append(accountIDs, summary.DisplayAccountID)
+	}
+
+	displayAccounts, err := resolveDisplayAccounts(ctx, u.accountRepository, request.UserID, accountIDs)
+	if err != nil {
+		return ListActivityResponse{}, err
+	}
+
+	items := make([]ActivityItem, 0, len(page.Summaries))
+	for _, summary := range page.Summaries {
+		items = append(items, ActivityItem{
+			Summary:        summary,
+			DisplayAccount: displayAccounts[summary.DisplayAccountID],
+		})
+	}
+
 	return ListActivityResponse{
-		Summaries:  page.Summaries,
+		Items:      items,
 		NextCursor: page.NextCursor,
 	}, nil
 }

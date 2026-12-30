@@ -17,6 +17,7 @@ type TransactionSummary = entity.TransactionSummary
 type AccountStatementEntry = entity.AccountStatementEntry
 type ReversedEntry = entity.ReversedEntry
 type ReversedRow = entity.ReversedRow
+type DisplayAccount = entity.DisplayAccount
 type DisplayKind = entity.DisplayKind
 
 const (
@@ -91,8 +92,11 @@ type (
 	GetTransactionResponse = ledgerusecase.GetTransactionResponse
 )
 
-func NewGetTransaction(transactionRepository TransactionRepository) usecase.UseCase[GetTransactionRequest, GetTransactionResponse] {
-	return ledgerusecase.NewGetTransaction(transactionRepository)
+func NewGetTransaction(
+	transactionRepository TransactionRepository,
+	accountRepository account.AccountRepository,
+) usecase.UseCase[GetTransactionRequest, GetTransactionResponse] {
+	return ledgerusecase.NewGetTransaction(transactionRepository, accountRepository)
 }
 
 type (
@@ -113,8 +117,11 @@ type (
 	ListActivityResponse = ledgerusecase.ListActivityResponse
 )
 
-func NewListActivity(transactionRepository TransactionRepository) usecase.UseCase[ListActivityRequest, ListActivityResponse] {
-	return ledgerusecase.NewListActivity(transactionRepository)
+func NewListActivity(
+	transactionRepository TransactionRepository,
+	accountRepository account.AccountRepository,
+) usecase.UseCase[ListActivityRequest, ListActivityResponse] {
+	return ledgerusecase.NewListActivity(transactionRepository, accountRepository)
 }
 
 type (
@@ -124,8 +131,9 @@ type (
 
 func NewListReversedEntries(
 	transactionRepository TransactionRepository,
+	accountRepository account.AccountRepository,
 ) usecase.UseCase[ListReversedEntriesRequest, ListReversedEntriesResponse] {
-	return ledgerusecase.NewListReversedEntries(transactionRepository)
+	return ledgerusecase.NewListReversedEntries(transactionRepository, accountRepository)
 }
 
 type (

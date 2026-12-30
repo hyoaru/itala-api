@@ -32,5 +32,16 @@ docs: |-
   previous page.
 
   Each item has `id`, `transaction_id`, `description`, `occurred_at` (ISO 8601 date-time),
-  `display_amount`, `display_account_id`, `display_kind`
+  `display_amount`, `display_account_id`, `display_account`, `display_kind`
   (`expense|income|transfer|split`), and `display_account_count`.
+
+  `display_account` is the display account metadata resolved strongly consistently from
+  the Account item for `display_account_id` (including tombstoned accounts so history
+  stays readable):
+  `{"id":"cash-id","name":"Cash","type":"asset","icon":"cash"}`.
+  `type` is `asset|liability|income|expense`. `icon` is the stored override key only and is
+  omitted/empty when the client should apply the type default (Asset `wallet`, Liability
+  `card`, Income `briefcase`, Expense `receipt`). If the Account item does not exist,
+  `display_account` is omitted/null and the UI shows a plain "Deleted account" fallback.
+  Read model items themselves are unchanged; metadata is resolved at read time via
+  BatchGetItem (`ConsistentRead=true`, unique ids chunked at 100).

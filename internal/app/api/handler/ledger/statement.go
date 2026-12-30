@@ -16,12 +16,13 @@ type statementQuery struct {
 }
 
 type statementEntryResponse struct {
-	ID                    string    `json:"id"`
-	TransactionID         string    `json:"transaction_id"`
-	AccountID             string    `json:"account_id"`
-	Amount                string    `json:"amount"`
-	Description           string    `json:"description"`
-	TransactionOccurredAt time.Time `json:"transaction_occurred_at"`
+	ID                    string                  `json:"id"`
+	TransactionID         string                  `json:"transaction_id"`
+	AccountID             string                  `json:"account_id"`
+	Account               *displayAccountResponse `json:"account,omitempty"`
+	Amount                string                  `json:"amount"`
+	Description           string                  `json:"description"`
+	TransactionOccurredAt time.Time               `json:"transaction_occurred_at"`
 }
 
 type statementResponse struct {
@@ -53,12 +54,14 @@ func (h *LedgerHandler) Statement(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	items := make([]statementEntryResponse, 0, len(result.Entries))
-	for _, entry := range result.Entries {
+	items := make([]statementEntryResponse, 0, len(result.Items))
+	for _, item := range result.Items {
+		entry := item.Entry
 		items = append(items, statementEntryResponse{
 			ID:                    entry.ID,
 			TransactionID:         entry.TransactionID,
 			AccountID:             entry.AccountID,
+			Account:               newDisplayAccountResponse(item.Account),
 			Amount:                entry.Amount.String(),
 			Description:           entry.Description,
 			TransactionOccurredAt: entry.TransactionOccurredAt,
