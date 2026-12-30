@@ -82,6 +82,7 @@ func NewRouter(
 			r.Post("/", ledgerHandler.Record)
 			r.Get("/", ledgerHandler.Activity)
 			r.Get("/{id}", ledgerHandler.Detail)
+			r.Post("/{id}/reversal", ledgerHandler.Reversal)
 			r.Put("/{id}", transactionHandler.Update)
 			r.Delete("/{id}", transactionHandler.Delete)
 		})

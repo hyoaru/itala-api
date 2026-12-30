@@ -52,6 +52,7 @@ func New() *App {
 	}
 	ledgerHandler := &handler.LedgerHandler{
 		RecordTransaction:   ledger.NewRecordTransaction(ledgerTransactionRepository, ledgerUnitOfWork, accountRepository),
+		ReverseTransaction:  ledger.NewReverseTransaction(ledgerTransactionRepository, ledgerUnitOfWork, accountRepository),
 		GetTransaction:      ledger.NewGetTransaction(ledgerTransactionRepository),
 		ListActivity:        ledger.NewListActivity(ledgerTransactionRepository),
 		GetAccountStatement: ledger.NewGetAccountStatement(ledgerTransactionRepository, accountRepository),

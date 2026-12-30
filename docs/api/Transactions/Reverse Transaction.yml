@@ -1,0 +1,57 @@
+info:
+  name: Reverse Transaction
+  type: http
+  seq: 6
+
+http:
+  method: POST
+  url: "{{BASE_URL}}/transactions/:id/reversal"
+  headers:
+    - name: Authorization
+      value: Bearer {{ACCESS_TOKEN}}
+  params:
+    - name: id
+      value: "{{TRANSACTION_ID}}"
+      type: path
+    - name: occurred_at
+      value: "{{TRANSACTION_OCCURRED_AT}}"
+      type: query
+  body:
+    type: json
+    data: |-
+      {
+        "occurred_at": "2026-12-02T18:15:00+08:00"
+      }
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: after-response
+      code: |-
+        const status = res.getStatus();
+
+        if (status === 201) {
+          const body = res.getBody();
+          bru.setVar("REVERSAL_ID", body["id"]);
+        }
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  Reverses the transaction at `{id}`. Query `occurred_at` is the original transaction's
+  occurred_at (the lookup key embedded in its SK, same as Get Transaction); body
+  `occurred_at` is the new reversal transaction's occurred_at. Both are ISO 8601 / RFC 3339
+  date-times with timezone; keys use the canonical UTC form. The request date-time is only
+  accepted in the JSON body (not the query).
+
+  Writes one reversal transaction header, N negated postings, D negated balance ADDs,
+  updates the original header with `reversed_at` + `reversed_by_transaction_id` guarded by
+  `attribute_not_exists(reversed_at)`, and deletes the original summary and N statement
+  entries in one TransactWriteItems. The reversal has no summary or statement projections.
+
+  Returns 201 `{"id":"<reversal-id>"}`. 404 when the original or one of its accounts is
+  missing; 409 when the original is already reversed; 400 for invalid occurred_at.

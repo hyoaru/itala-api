@@ -1,6 +1,8 @@
 package ledger
 
 import (
+	"time"
+
 	entity "github.com/hyoaru/itala-api/internal/features/ledger/domain/entity"
 	"github.com/hyoaru/itala-api/internal/shared/domain/valueobject"
 )
@@ -35,6 +37,13 @@ type BalanceDelta struct {
 	Amount    valueobject.Decimal
 }
 
+type ReversalPlan struct {
+	OriginalID         string
+	OriginalOccurredAt time.Time
+	ReversedAt         time.Time
+	OriginalPostings   []entity.Posting
+}
+
 type LedgerPlan struct {
 	UserID           string
 	Transaction      entity.Transaction
@@ -43,4 +52,5 @@ type LedgerPlan struct {
 	StatementEntries []entity.AccountStatementEntry
 	BalanceDeltas    []BalanceDelta
 	Idempotency      IdempotencyRecord
+	Reversal         *ReversalPlan
 }

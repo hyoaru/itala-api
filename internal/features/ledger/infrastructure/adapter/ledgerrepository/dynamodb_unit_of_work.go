@@ -23,6 +23,13 @@ func NewDynamoDBUnitOfWork(client dynamodbclient.DynamoDBClient, tableName strin
 }
 
 func (u *DynamoDBUnitOfWork) Commit(ctx context.Context, plan port.LedgerPlan) error {
+	if plan.Reversal != nil {
+		return u.commitReversal(ctx, plan)
+	}
+	return u.commitCreate(ctx, plan)
+}
+
+func (u *DynamoDBUnitOfWork) commitCreate(ctx context.Context, plan port.LedgerPlan) error {
 	userPK := fmt.Sprintf("USER#%s", plan.UserID)
 	occurredAt := entity.FormatOccurredAt(plan.Transaction.OccurredAt)
 	createdAt := plan.Transaction.CreatedAt.UTC().Format(time.RFC3339Nano)
@@ -137,6 +144,104 @@ func (u *DynamoDBUnitOfWork) Commit(ctx context.Context, plan port.LedgerPlan) e
 		},
 	})
 
+	return u.commitItems(ctx, items)
+}
+
+func (u *DynamoDBUnitOfWork) commitReversal(ctx context.Context, plan port.LedgerPlan) error {
+	userPK := fmt.Sprintf("USER#%s", plan.UserID)
+	occurredAt := entity.FormatOccurredAt(plan.Transaction.OccurredAt)
+	createdAt := plan.Transaction.CreatedAt.UTC().Format(time.RFC3339Nano)
+	originalOccurredAt := entity.FormatOccurredAt(plan.Reversal.OriginalOccurredAt)
+
+	items := make([]dynamodbclient.TransactWriteItem, 0, len(plan.Postings)+len(plan.BalanceDeltas)+len(plan.Reversal.OriginalPostings)+3)
+	items = append(items, dynamodbclient.TransactWriteItem{
+		Put: &dynamodbclient.TransactPut{
+			TableName: u.tableName,
+			Item: map[string]any{
+				"PK":          userPK,
+				"SK":          fmt.Sprintf("TRANSACTION#%s#%s", occurredAt, plan.Transaction.ID),
+				"id":          plan.Transaction.ID,
+				"description": plan.Transaction.Description,
+				"occurred_at": occurredAt,
+				"created_at":  createdAt,
+			},
+			ConditionExpression: aws.String("attribute_not_exists(PK)"),
+		},
+	})
+
+	for _, posting := range plan.Postings {
+		items = append(items, dynamodbclient.TransactWriteItem{
+			Put: &dynamodbclient.TransactPut{
+				TableName: u.tableName,
+				Item: map[string]any{
+					"PK":             userPK,
+					"SK":             fmt.Sprintf("TRANSACTION#%s#%s#POSTING#%s", occurredAt, plan.Transaction.ID, posting.ID),
+					"id":             posting.ID,
+					"transaction_id": posting.TransactionID,
+					"account_id":     posting.AccountID,
+					"amount":         dynamodbclient.Decimal(posting.Amount),
+				},
+			},
+		})
+	}
+
+	for _, delta := range plan.BalanceDeltas {
+		items = append(items, dynamodbclient.TransactWriteItem{
+			Update: &dynamodbclient.TransactUpdate{
+				TableName:        u.tableName,
+				Key:              map[string]any{"PK": userPK, "SK": fmt.Sprintf("BALANCE#%s", delta.AccountID)},
+				UpdateExpression: "SET account_id = if_not_exists(account_id, :account_id), updated_at = if_not_exists(updated_at, :updated_at) ADD #balance :delta",
+				ExpressionAttributeNames: map[string]string{
+					"#balance": "balance",
+				},
+				ExpressionAttributeValues: map[string]any{
+					":account_id": delta.AccountID,
+					":updated_at": createdAt,
+					":delta":      dynamodbclient.Decimal(delta.Amount),
+				},
+			},
+		})
+	}
+
+	items = append(items, dynamodbclient.TransactWriteItem{
+		Update: &dynamodbclient.TransactUpdate{
+			TableName:        u.tableName,
+			Key:              map[string]any{"PK": userPK, "SK": fmt.Sprintf("TRANSACTION#%s#%s", originalOccurredAt, plan.Reversal.OriginalID)},
+			UpdateExpression: "SET reversed_at = :reversed_at, reversed_by_transaction_id = :reversed_by_transaction_id",
+			ExpressionAttributeValues: map[string]any{
+				":reversed_at":                plan.Reversal.ReversedAt.UTC().Format(time.RFC3339Nano),
+				":reversed_by_transaction_id": plan.Transaction.ID,
+			},
+			ConditionExpression: aws.String("attribute_not_exists(reversed_at)"),
+		},
+	})
+
+	items = append(items, dynamodbclient.TransactWriteItem{
+		Delete: &dynamodbclient.TransactDelete{
+			TableName: u.tableName,
+			Key: map[string]any{
+				"PK": userPK,
+				"SK": fmt.Sprintf("TRANSACTION_SUMMARY#%s#%s", originalOccurredAt, plan.Reversal.OriginalID),
+			},
+		},
+	})
+
+	for _, posting := range plan.Reversal.OriginalPostings {
+		items = append(items, dynamodbclient.TransactWriteItem{
+			Delete: &dynamodbclient.TransactDelete{
+				TableName: u.tableName,
+				Key: map[string]any{
+					"PK": userPK,
+					"SK": fmt.Sprintf("ACCOUNT_STATEMENT_ENTRY#%s#%s#%s", posting.AccountID, originalOccurredAt, posting.ID),
+				},
+			},
+		})
+	}
+
+	return u.commitItems(ctx, items)
+}
+
+func (u *DynamoDBUnitOfWork) commitItems(ctx context.Context, items []dynamodbclient.TransactWriteItem) error {
 	if err := u.client.TransactWriteItems(ctx, &dynamodbclient.TransactWriteItemsInput{TransactItems: items}); err != nil {
 		if errors.Is(err, dynamodbclient.ErrConditionFailed) {
 			return port.ErrConditionFailed

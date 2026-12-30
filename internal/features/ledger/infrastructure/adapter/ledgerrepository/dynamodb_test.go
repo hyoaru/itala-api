@@ -1214,6 +1214,233 @@ func TestDynamoDBBalanceRepository_FindMany(t *testing.T) {
 	})
 }
 
+func reversalTestPlan(t *testing.T) port.LedgerPlan {
+	t.Helper()
+
+	originalOccurredAt := time.Date(2026, 11, 20, 1, 41, 0, 0, time.UTC)
+	occurredAt := time.Date(2026, 12, 2, 10, 15, 0, 0, time.UTC)
+	createdAt := occurredAt.Add(2 * time.Second)
+
+	return port.LedgerPlan{
+		UserID: "user-1",
+		Transaction: entity.Transaction{
+			ID:          "reversal-1",
+			Description: "Weekly groceries",
+			OccurredAt:  occurredAt,
+			CreatedAt:   createdAt,
+		},
+		Postings: []entity.Posting{
+			{ID: "rev-post-1", TransactionID: "reversal-1", AccountID: "cash-id", Amount: testDecimal(t, "1250")},
+			{ID: "rev-post-2", TransactionID: "reversal-1", AccountID: "groceries-id", Amount: testDecimal(t, "-1250")},
+		},
+		BalanceDeltas: []port.BalanceDelta{
+			{AccountID: "cash-id", Amount: testDecimal(t, "1250")},
+			{AccountID: "groceries-id", Amount: testDecimal(t, "-1250")},
+		},
+		Reversal: &port.ReversalPlan{
+			OriginalID:         "orig-id",
+			OriginalOccurredAt: originalOccurredAt,
+			ReversedAt:         createdAt,
+			OriginalPostings: []entity.Posting{
+				{ID: "post-1", TransactionID: "orig-id", AccountID: "cash-id", Amount: testDecimal(t, "-1250")},
+				{ID: "post-2", TransactionID: "orig-id", AccountID: "groceries-id", Amount: testDecimal(t, "1250")},
+			},
+		},
+	}
+}
+
+func TestDynamoDBUnitOfWork_CommitReversal(t *testing.T) {
+	t.Run("writes reversal item set with guard and deletes in one transaction", func(t *testing.T) {
+		calls := 0
+		var captured *dynamodbclient.TransactWriteItemsInput
+		client := &fakeDynamoDBClient{
+			transactWriteItems: func(ctx context.Context, input *dynamodbclient.TransactWriteItemsInput) error {
+				calls++
+				captured = input
+				return nil
+			},
+		}
+		unitOfWork := NewDynamoDBUnitOfWork(client, "table")
+		plan := reversalTestPlan(t)
+
+		if err := unitOfWork.Commit(context.Background(), plan); err != nil {
+			t.Fatalf("got %v, want %v", err, nil)
+		}
+
+		if calls != 1 {
+			t.Fatalf("got %d transact calls, want %d", calls, 1)
+		}
+		if len(captured.TransactItems) != 9 {
+			t.Fatalf("got %d transact items, want %d", len(captured.TransactItems), 9)
+		}
+
+		puts, updates, deletes := 0, 0, 0
+		for _, item := range captured.TransactItems {
+			if item.Put != nil {
+				puts++
+			}
+			if item.Update != nil {
+				updates++
+			}
+			if item.Delete != nil {
+				deletes++
+			}
+		}
+		if puts != 3 || updates != 3 || deletes != 3 {
+			t.Errorf("got puts %d updates %d deletes %d, want 3 3 3", puts, updates, deletes)
+		}
+
+		headerPut := captured.TransactItems[0].Put
+		if headerPut == nil {
+			t.Fatal("got nil header put, want non-nil")
+		}
+		if headerPut.ConditionExpression == nil || *headerPut.ConditionExpression != "attribute_not_exists(PK)" {
+			t.Errorf("got condition %v, want attribute_not_exists(PK)", headerPut.ConditionExpression)
+		}
+		assertItem(t, headerPut.Item, map[string]any{
+			"PK":          "USER#user-1",
+			"SK":          "TRANSACTION#2026-12-02T10:15:00Z#reversal-1",
+			"id":          "reversal-1",
+			"description": "Weekly groceries",
+			"occurred_at": "2026-12-02T10:15:00Z",
+			"created_at":  "2026-12-02T10:15:02Z",
+		})
+
+		for index, posting := range plan.Postings {
+			put := captured.TransactItems[1+index].Put
+			if put == nil {
+				t.Fatalf("posting %d: got nil put, want non-nil", index)
+			}
+			if put.ConditionExpression != nil {
+				t.Errorf("posting %d: got condition %v, want nil", index, put.ConditionExpression)
+			}
+			want := map[string]any{
+				"PK":             "USER#user-1",
+				"SK":             "TRANSACTION#2026-12-02T10:15:00Z#reversal-1#POSTING#" + posting.ID,
+				"id":             posting.ID,
+				"transaction_id": "reversal-1",
+				"account_id":     posting.AccountID,
+			}
+			if len(put.Item) != len(want)+1 {
+				t.Errorf("posting %d: got %d attributes, want %d", index, len(put.Item), len(want)+1)
+			}
+			for key, value := range want {
+				if put.Item[key] != value {
+					t.Errorf("posting %d %q: got %v, want %v", index, key, put.Item[key], value)
+				}
+			}
+			assertDecimal(t, put.Item["amount"], posting.Amount.String())
+		}
+
+		for index, delta := range plan.BalanceDeltas {
+			update := captured.TransactItems[3+index].Update
+			if update == nil {
+				t.Fatalf("delta %d: got nil update, want non-nil", index)
+			}
+			if update.ConditionExpression != nil {
+				t.Errorf("delta %d: got condition %v, want nil", index, update.ConditionExpression)
+			}
+			if update.Key["PK"] != "USER#user-1" || update.Key["SK"] != "BALANCE#"+delta.AccountID {
+				t.Errorf("delta %d: got key %v", index, update.Key)
+			}
+			if update.UpdateExpression != "SET account_id = if_not_exists(account_id, :account_id), updated_at = if_not_exists(updated_at, :updated_at) ADD #balance :delta" {
+				t.Errorf("delta %d: got expression %v", index, update.UpdateExpression)
+			}
+			if update.ExpressionAttributeNames["#balance"] != "balance" {
+				t.Errorf("delta %d: got names %v", index, update.ExpressionAttributeNames)
+			}
+			if update.ExpressionAttributeValues[":account_id"] != delta.AccountID {
+				t.Errorf("delta %d: got account_id %v", index, update.ExpressionAttributeValues[":account_id"])
+			}
+			if update.ExpressionAttributeValues[":updated_at"] != "2026-12-02T10:15:02Z" {
+				t.Errorf("delta %d: got updated_at %v", index, update.ExpressionAttributeValues[":updated_at"])
+			}
+			assertDecimal(t, update.ExpressionAttributeValues[":delta"], delta.Amount.String())
+		}
+
+		originalUpdate := captured.TransactItems[5].Update
+		if originalUpdate == nil {
+			t.Fatal("got nil original update, want non-nil")
+		}
+		if originalUpdate.Key["PK"] != "USER#user-1" || originalUpdate.Key["SK"] != "TRANSACTION#2026-11-20T01:41:00Z#orig-id" {
+			t.Errorf("got original key %v", originalUpdate.Key)
+		}
+		if originalUpdate.UpdateExpression != "SET reversed_at = :reversed_at, reversed_by_transaction_id = :reversed_by_transaction_id" {
+			t.Errorf("got update expression %v", originalUpdate.UpdateExpression)
+		}
+		if originalUpdate.ConditionExpression == nil || *originalUpdate.ConditionExpression != "attribute_not_exists(reversed_at)" {
+			t.Errorf("got condition %v, want attribute_not_exists(reversed_at)", originalUpdate.ConditionExpression)
+		}
+		if originalUpdate.ExpressionAttributeValues[":reversed_at"] != "2026-12-02T10:15:02Z" {
+			t.Errorf("got reversed_at %v", originalUpdate.ExpressionAttributeValues[":reversed_at"])
+		}
+		if originalUpdate.ExpressionAttributeValues[":reversed_by_transaction_id"] != "reversal-1" {
+			t.Errorf("got reversed_by_transaction_id %v", originalUpdate.ExpressionAttributeValues[":reversed_by_transaction_id"])
+		}
+
+		summaryDelete := captured.TransactItems[6].Delete
+		if summaryDelete == nil {
+			t.Fatal("got nil summary delete, want non-nil")
+		}
+		if summaryDelete.ConditionExpression != nil {
+			t.Errorf("got summary delete condition %v, want nil", summaryDelete.ConditionExpression)
+		}
+		if summaryDelete.Key["PK"] != "USER#user-1" || summaryDelete.Key["SK"] != "TRANSACTION_SUMMARY#2026-11-20T01:41:00Z#orig-id" {
+			t.Errorf("got summary delete key %v", summaryDelete.Key)
+		}
+
+		for index, posting := range plan.Reversal.OriginalPostings {
+			deleteItem := captured.TransactItems[7+index].Delete
+			if deleteItem == nil {
+				t.Fatalf("entry %d: got nil delete, want non-nil", index)
+			}
+			if deleteItem.ConditionExpression != nil {
+				t.Errorf("entry %d: got condition %v, want nil", index, deleteItem.ConditionExpression)
+			}
+			wantSK := "ACCOUNT_STATEMENT_ENTRY#" + posting.AccountID + "#2026-11-20T01:41:00Z#" + posting.ID
+			if deleteItem.Key["PK"] != "USER#user-1" || deleteItem.Key["SK"] != wantSK {
+				t.Errorf("entry %d: got key %v, want SK %v", index, deleteItem.Key, wantSK)
+			}
+		}
+	})
+
+	t.Run("condition failure maps to condition failed with one call", func(t *testing.T) {
+		calls := 0
+		client := &fakeDynamoDBClient{
+			transactWriteItems: func(ctx context.Context, input *dynamodbclient.TransactWriteItemsInput) error {
+				calls++
+				return dynamodbclient.ErrConditionFailed
+			},
+		}
+		unitOfWork := NewDynamoDBUnitOfWork(client, "table")
+
+		err := unitOfWork.Commit(context.Background(), reversalTestPlan(t))
+
+		if !errors.Is(err, port.ErrConditionFailed) {
+			t.Errorf("got %v, want %v", err, port.ErrConditionFailed)
+		}
+		if calls != 1 {
+			t.Errorf("got %d calls, want %d", calls, 1)
+		}
+	})
+
+	t.Run("unexpected error wrapped", func(t *testing.T) {
+		boom := errors.New("boom")
+		client := &fakeDynamoDBClient{
+			transactWriteItems: func(ctx context.Context, input *dynamodbclient.TransactWriteItemsInput) error {
+				return boom
+			},
+		}
+		unitOfWork := NewDynamoDBUnitOfWork(client, "table")
+
+		err := unitOfWork.Commit(context.Background(), reversalTestPlan(t))
+
+		if !errors.Is(err, boom) {
+			t.Errorf("got %v, want %v", err, boom)
+		}
+	})
+}
+
 func stringPointer(value string) *string {
 	return &value
 }

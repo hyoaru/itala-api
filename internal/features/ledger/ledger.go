@@ -22,6 +22,7 @@ type BalanceRepository = port.BalanceRepository
 type LedgerUnitOfWork = port.LedgerUnitOfWork
 type IdempotencyRecord = port.IdempotencyRecord
 type LedgerPlan = port.LedgerPlan
+type ReversalPlan = port.ReversalPlan
 type TransactionDetail = port.TransactionDetail
 type TransactionSummaryQuery = port.TransactionSummaryQuery
 type TransactionSummaryPage = port.TransactionSummaryPage
@@ -29,12 +30,13 @@ type StatementEntryQuery = port.StatementEntryQuery
 type StatementEntryPage = port.StatementEntryPage
 
 var (
-	ErrTransactionNotFound = port.ErrTransactionNotFound
-	ErrIdempotencyNotFound = port.ErrIdempotencyNotFound
-	ErrIdempotencyMismatch = port.ErrIdempotencyMismatch
-	ErrConditionFailed     = port.ErrConditionFailed
-	ErrBalanceNotFound     = port.ErrBalanceNotFound
-	ErrInvalidCursor       = port.ErrInvalidCursor
+	ErrTransactionNotFound        = port.ErrTransactionNotFound
+	ErrTransactionAlreadyReversed = port.ErrTransactionAlreadyReversed
+	ErrIdempotencyNotFound        = port.ErrIdempotencyNotFound
+	ErrIdempotencyMismatch        = port.ErrIdempotencyMismatch
+	ErrConditionFailed            = port.ErrConditionFailed
+	ErrBalanceNotFound            = port.ErrBalanceNotFound
+	ErrInvalidCursor              = port.ErrInvalidCursor
 
 	ErrInvalidDescription    = entity.ErrInvalidDescription
 	ErrInvalidOccurredAt     = entity.ErrInvalidOccurredAt
@@ -82,6 +84,19 @@ type (
 
 func NewGetTransaction(transactionRepository TransactionRepository) usecase.UseCase[GetTransactionRequest, GetTransactionResponse] {
 	return ledgerusecase.NewGetTransaction(transactionRepository)
+}
+
+type (
+	ReverseTransactionRequest  = ledgerusecase.ReverseTransactionRequest
+	ReverseTransactionResponse = ledgerusecase.ReverseTransactionResponse
+)
+
+func NewReverseTransaction(
+	transactionRepository TransactionRepository,
+	unitOfWork LedgerUnitOfWork,
+	accountRepository account.AccountRepository,
+) usecase.UseCase[ReverseTransactionRequest, ReverseTransactionResponse] {
+	return ledgerusecase.NewReverseTransaction(transactionRepository, unitOfWork, accountRepository)
 }
 
 type (

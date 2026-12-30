@@ -82,6 +82,8 @@ type fakeTransactionRepository struct {
 	detail            port.TransactionDetail
 	findOneErr        error
 	findOneCalls      int
+	findOneUserID     string
+	findOneID         string
 	findOneOccurredAt time.Time
 
 	listSummaries       func(ctx context.Context, userID string, page port.TransactionSummaryQuery) (port.TransactionSummaryPage, error)
@@ -131,6 +133,8 @@ func (f *fakeTransactionRepository) FindOne(
 	occurredAt time.Time,
 ) (port.TransactionDetail, error) {
 	f.findOneCalls++
+	f.findOneUserID = userID
+	f.findOneID = id
 	f.findOneOccurredAt = occurredAt
 	if f.findOneErr != nil {
 		return port.TransactionDetail{}, f.findOneErr

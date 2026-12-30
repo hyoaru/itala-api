@@ -41,6 +41,18 @@ type RecordResult struct {
 	DisplayAccountCount int
 }
 
+type ReverseInput struct {
+	UserID             string
+	OriginalID         string
+	OriginalOccurredAt string
+	OccurredAt         string
+}
+
+type ReverseResult struct {
+	ID         string
+	OccurredAt time.Time
+}
+
 type Ledger struct {
 	transactionRepository port.TransactionRepository
 	unitOfWork            port.LedgerUnitOfWork
@@ -150,6 +162,56 @@ func (l *Ledger) Record(ctx context.Context, input RecordInput) (RecordResult, e
 	}
 
 	return newRecordResult(transactionID, normalized, display), nil
+}
+
+func (l *Ledger) Reverse(ctx context.Context, input ReverseInput) (ReverseResult, error) {
+	originalOccurredAt, err := entity.ParseOccurredAt(input.OriginalOccurredAt)
+	if err != nil {
+		return ReverseResult{}, err
+	}
+
+	occurredAt, err := entity.ParseOccurredAt(input.OccurredAt)
+	if err != nil {
+		return ReverseResult{}, err
+	}
+
+	originalID := strings.TrimSpace(input.OriginalID)
+	if originalID == "" {
+		return ReverseResult{}, port.ErrTransactionNotFound
+	}
+
+	detail, err := l.transactionRepository.FindOne(ctx, input.UserID, originalID, originalOccurredAt)
+	if err != nil {
+		return ReverseResult{}, err
+	}
+
+	if detail.Transaction.ReversedAt != nil || detail.Transaction.ReversedByTransactionID != "" {
+		return ReverseResult{}, port.ErrTransactionAlreadyReversed
+	}
+
+	reversalPostings := make([]PostingInput, 0, len(detail.Postings))
+	for _, posting := range detail.Postings {
+		reversalPostings = append(reversalPostings, PostingInput{
+			AccountID: posting.AccountID,
+			Amount:    posting.Amount.Negate(),
+		})
+	}
+	if _, err := l.loadAccounts(ctx, input.UserID, reversalPostings); err != nil {
+		return ReverseResult{}, err
+	}
+
+	now := time.Now().UTC()
+	reversalID := uuid.Must(uuid.NewV7()).String()
+	plan := buildReversalPlan(input.UserID, originalID, detail, reversalID, occurredAt, now)
+
+	if err := l.unitOfWork.Commit(ctx, plan); err != nil {
+		if errors.Is(err, port.ErrConditionFailed) {
+			return ReverseResult{}, port.ErrTransactionAlreadyReversed
+		}
+		return ReverseResult{}, err
+	}
+
+	return ReverseResult{ID: reversalID, OccurredAt: occurredAt}, nil
 }
 
 func normalizeInput(input RecordInput) (normalizedInput, error) {
@@ -450,5 +512,69 @@ func newRecordResult(transactionID string, input normalizedInput, display displa
 		DisplayAccountID:    display.accountID,
 		DisplayKind:         display.kind,
 		DisplayAccountCount: display.accountCount,
+	}
+}
+
+func buildReversalPlan(
+	userID string,
+	originalID string,
+	original port.TransactionDetail,
+	reversalID string,
+	occurredAt time.Time,
+	createdAt time.Time,
+) port.LedgerPlan {
+	postings := make([]entity.Posting, 0, len(original.Postings))
+	deltasByAccount := make(map[string]valueobject.Decimal, len(original.Postings))
+
+	for _, posting := range original.Postings {
+		amount := posting.Amount.Negate()
+		postings = append(postings, entity.Posting{
+			ID:            uuid.Must(uuid.NewV7()).String(),
+			TransactionID: reversalID,
+			AccountID:     posting.AccountID,
+			Amount:        amount,
+		})
+
+		if existing, ok := deltasByAccount[posting.AccountID]; ok {
+			deltasByAccount[posting.AccountID] = existing.Add(amount)
+		} else {
+			deltasByAccount[posting.AccountID] = amount
+		}
+	}
+
+	accountIDs := make([]string, 0, len(deltasByAccount))
+	for accountID := range deltasByAccount {
+		accountIDs = append(accountIDs, accountID)
+	}
+	sort.Strings(accountIDs)
+
+	balanceDeltas := make([]port.BalanceDelta, 0, len(accountIDs))
+	for _, accountID := range accountIDs {
+		balanceDeltas = append(balanceDeltas, port.BalanceDelta{
+			AccountID: accountID,
+			Amount:    deltasByAccount[accountID],
+		})
+	}
+
+	if original.Transaction.ID != "" {
+		originalID = original.Transaction.ID
+	}
+
+	return port.LedgerPlan{
+		UserID: userID,
+		Transaction: entity.Transaction{
+			ID:          reversalID,
+			Description: original.Transaction.Description,
+			OccurredAt:  occurredAt.UTC(),
+			CreatedAt:   createdAt,
+		},
+		Postings:      postings,
+		BalanceDeltas: balanceDeltas,
+		Reversal: &port.ReversalPlan{
+			OriginalID:         originalID,
+			OriginalOccurredAt: original.Transaction.OccurredAt.UTC(),
+			ReversedAt:         createdAt,
+			OriginalPostings:   append([]entity.Posting(nil), original.Postings...),
+		},
 	}
 }

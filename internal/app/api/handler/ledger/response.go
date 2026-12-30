@@ -28,6 +28,21 @@ func writeRecordTransactionError(w http.ResponseWriter, err error) {
 	}
 }
 
+func writeReversalError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ledger.ErrInvalidOccurredAt):
+		res.WriteError(w, "INVALID_REQUEST", "occurred_at must be an ISO 8601 date-time", http.StatusBadRequest)
+	case errors.Is(err, ledger.ErrTransactionNotFound):
+		res.WriteError(w, "RESOURCE_NOT_FOUND", "transaction not found", http.StatusNotFound)
+	case errors.Is(err, account.ErrAccountNotFound), errors.Is(err, account.ErrAccountDeleted):
+		res.WriteError(w, "RESOURCE_NOT_FOUND", "account not found", http.StatusNotFound)
+	case errors.Is(err, ledger.ErrTransactionAlreadyReversed), errors.Is(err, ledger.ErrConditionFailed):
+		res.WriteError(w, "RESOURCE_CONFLICT", "transaction already reversed", http.StatusConflict)
+	default:
+		res.WriteError(w, "INTERNAL_SERVER_ERROR", "internal server error", http.StatusInternalServerError)
+	}
+}
+
 func writeDetailError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ledger.ErrInvalidOccurredAt):
