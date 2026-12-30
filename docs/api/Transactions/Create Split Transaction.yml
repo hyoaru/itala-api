@@ -1,0 +1,55 @@
+info:
+  name: Create Split Transaction
+  type: http
+  seq: 7
+
+http:
+  method: POST
+  url: "{{BASE_URL}}/transactions"
+  headers:
+    - name: Authorization
+      value: Bearer {{ACCESS_TOKEN}}
+    - name: Idempotency-Key
+      value: record-split-shopping-2026-11-20
+  body:
+    type: json
+    data: |-
+      {
+        "description": "Split shopping",
+        "occurred_at": "2026-11-20T09:41:00+08:00",
+        "postings": [
+          { "account_id": "{{CASH_ACCOUNT_ID}}", "amount": "-850.00" },
+          { "account_id": "{{GROCERIES_ACCOUNT_ID}}", "amount": "600.00" },
+          { "account_id": "{{TRANSPORT_ACCOUNT_ID}}", "amount": "250.00" }
+        ]
+      }
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: after-response
+      code: |-
+        const status = res.getStatus();
+
+        if (status >= 200 && status < 300) {
+          const body = res.getBody();
+          bru.setVar("TRANSACTION_ID", body["id"]);
+          bru.setVar("TRANSACTION_OCCURRED_AT", body["occurred_at"]);
+        }
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  Three-leg split example: `POST /transactions` accepts 2..32 postings whose signed decimal
+  amounts sum exactly to zero, every amount non-zero, every account live, with required
+  non-empty `description` and ISO 8601 / RFC 3339 `occurred_at` (date-time, not date-only).
+
+  Cash −850, Groceries +600, Transport +250 produces `display_amount = "-850"`,
+  `display_account_id = "<cash-id>"`, `display_kind = "split"`, and
+  `display_account_count = 3`. Each account receives its own statement entry and balance
+  delta; repeated accounts aggregate into one balance ADD. Fewer than 2 or more than 32
+  postings returns 400.

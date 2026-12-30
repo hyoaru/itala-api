@@ -3,6 +3,7 @@ package ledger
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -367,6 +368,230 @@ func TestDynamoDBUnitOfWork_Commit(t *testing.T) {
 
 		if !errors.Is(err, boom) {
 			t.Errorf("got %v, want %v", err, boom)
+		}
+	})
+}
+
+func splitTestPlan(t *testing.T) port.LedgerPlan {
+	t.Helper()
+
+	occurredAt := time.Date(2026, 11, 20, 1, 41, 0, 0, time.UTC)
+	createdAt := occurredAt.Add(2 * time.Second)
+
+	return port.LedgerPlan{
+		UserID: "user-1",
+		Transaction: entity.Transaction{
+			ID:          "txn-split",
+			Description: "Split shopping",
+			OccurredAt:  occurredAt,
+			CreatedAt:   createdAt,
+		},
+		Postings: []entity.Posting{
+			{ID: "post-1", TransactionID: "txn-split", AccountID: "cash-id", Amount: testDecimal(t, "-850")},
+			{ID: "post-2", TransactionID: "txn-split", AccountID: "cash-id", Amount: testDecimal(t, "100")},
+			{ID: "post-3", TransactionID: "txn-split", AccountID: "groceries-id", Amount: testDecimal(t, "500")},
+			{ID: "post-4", TransactionID: "txn-split", AccountID: "transport-id", Amount: testDecimal(t, "250")},
+		},
+		Summary: entity.TransactionSummary{
+			ID:                  "txn-split",
+			TransactionID:       "txn-split",
+			Description:         "Split shopping",
+			OccurredAt:          occurredAt,
+			DisplayAmount:       testDecimal(t, "-750"),
+			DisplayAccountID:    "cash-id",
+			DisplayKind:         entity.DisplayKindSplit,
+			DisplayAccountCount: 3,
+		},
+		StatementEntries: []entity.AccountStatementEntry{
+			{ID: "post-1", TransactionID: "txn-split", AccountID: "cash-id", Amount: testDecimal(t, "-850"), Description: "Split shopping", TransactionOccurredAt: occurredAt},
+			{ID: "post-2", TransactionID: "txn-split", AccountID: "cash-id", Amount: testDecimal(t, "100"), Description: "Split shopping", TransactionOccurredAt: occurredAt},
+			{ID: "post-3", TransactionID: "txn-split", AccountID: "groceries-id", Amount: testDecimal(t, "500"), Description: "Split shopping", TransactionOccurredAt: occurredAt},
+			{ID: "post-4", TransactionID: "txn-split", AccountID: "transport-id", Amount: testDecimal(t, "250"), Description: "Split shopping", TransactionOccurredAt: occurredAt},
+		},
+		BalanceDeltas: []port.BalanceDelta{
+			{AccountID: "cash-id", Amount: testDecimal(t, "-750")},
+			{AccountID: "groceries-id", Amount: testDecimal(t, "500")},
+			{AccountID: "transport-id", Amount: testDecimal(t, "250")},
+		},
+		Idempotency: port.IdempotencyRecord{
+			KeyHash:       "split-hash-1",
+			RequestHash:   "split-request-hash-1",
+			TransactionID: "txn-split",
+			CreatedAt:     createdAt,
+		},
+	}
+}
+
+func TestDynamoDBUnitOfWork_CommitSplit(t *testing.T) {
+	t.Run("writes split item set with unique entry keys and aggregated balance adds", func(t *testing.T) {
+		calls := 0
+		var captured *dynamodbclient.TransactWriteItemsInput
+		client := &fakeDynamoDBClient{
+			transactWriteItems: func(ctx context.Context, input *dynamodbclient.TransactWriteItemsInput) error {
+				calls++
+				captured = input
+				return nil
+			},
+		}
+		unitOfWork := NewDynamoDBUnitOfWork(client, "table")
+		plan := splitTestPlan(t)
+
+		if err := unitOfWork.Commit(context.Background(), plan); err != nil {
+			t.Fatalf("got %v, want %v", err, nil)
+		}
+		if calls != 1 {
+			t.Fatalf("got %d transact calls, want %d", calls, 1)
+		}
+		if len(captured.TransactItems) != 14 {
+			t.Fatalf("got %d transact items, want %d", len(captured.TransactItems), 14)
+		}
+
+		summaryPut := captured.TransactItems[5].Put
+		if summaryPut == nil {
+			t.Fatal("got nil summary put, want non-nil")
+		}
+		wantSummary := map[string]any{
+			"PK":                    "USER#user-1",
+			"SK":                    "TRANSACTION_SUMMARY#2026-11-20T01:41:00Z#txn-split",
+			"id":                    "txn-split",
+			"transaction_id":        "txn-split",
+			"description":           "Split shopping",
+			"occurred_at":           "2026-11-20T01:41:00Z",
+			"display_account_id":    "cash-id",
+			"display_kind":          "split",
+			"display_account_count": 3,
+		}
+		if len(summaryPut.Item) != len(wantSummary)+1 {
+			t.Errorf("got %d summary attributes, want %d", len(summaryPut.Item), len(wantSummary)+1)
+		}
+		for key, value := range wantSummary {
+			if summaryPut.Item[key] != value {
+				t.Errorf("summary %q: got %v, want %v", key, summaryPut.Item[key], value)
+			}
+		}
+		assertDecimal(t, summaryPut.Item["display_amount"], "-750")
+
+		entryKeys := make(map[string]struct{}, len(plan.StatementEntries))
+		for index, entry := range plan.StatementEntries {
+			put := captured.TransactItems[6+index].Put
+			if put == nil {
+				t.Fatalf("entry %d: got nil put, want non-nil", index)
+			}
+			wantSK := "ACCOUNT_STATEMENT_ENTRY#" + entry.AccountID + "#2026-11-20T01:41:00Z#" + entry.ID
+			if put.Item["SK"] != wantSK {
+				t.Errorf("entry %d SK: got %v, want %v", index, put.Item["SK"], wantSK)
+			}
+			if _, exists := entryKeys[wantSK]; exists {
+				t.Errorf("got duplicate statement entry key %v", wantSK)
+			}
+			entryKeys[wantSK] = struct{}{}
+			assertDecimal(t, put.Item["amount"], entry.Amount.String())
+		}
+		if len(entryKeys) != 4 {
+			t.Errorf("got %d statement entry keys, want %d", len(entryKeys), 4)
+		}
+
+		balanceKeys := make(map[string]struct{}, len(plan.BalanceDeltas))
+		for index, delta := range plan.BalanceDeltas {
+			update := captured.TransactItems[10+index].Update
+			if update == nil {
+				t.Fatalf("delta %d: got nil update, want non-nil", index)
+			}
+			wantSK := "BALANCE#" + delta.AccountID
+			if update.Key["PK"] != "USER#user-1" || update.Key["SK"] != wantSK {
+				t.Errorf("delta %d: got key %v, want SK %v", index, update.Key, wantSK)
+			}
+			if _, exists := balanceKeys[wantSK]; exists {
+				t.Errorf("got duplicate balance update key %v", wantSK)
+			}
+			balanceKeys[wantSK] = struct{}{}
+			assertDecimal(t, update.ExpressionAttributeValues[":delta"], delta.Amount.String())
+		}
+		if len(balanceKeys) != 3 {
+			t.Errorf("got %d balance updates, want %d", len(balanceKeys), 3)
+		}
+
+		idempotencyPut := captured.TransactItems[13].Put
+		if idempotencyPut == nil {
+			t.Fatal("got nil idempotency put, want non-nil")
+		}
+		if idempotencyPut.Item["PK"] != "IDEMPOTENCY#split-hash-1" {
+			t.Errorf("got idempotency key %v", idempotencyPut.Item["PK"])
+		}
+	})
+
+	t.Run("commits 32-leg plan within dynamodb transaction item limit", func(t *testing.T) {
+		occurredAt := time.Date(2026, 11, 20, 1, 41, 0, 0, time.UTC)
+		createdAt := occurredAt.Add(2 * time.Second)
+		plan := port.LedgerPlan{
+			UserID: "user-1",
+			Transaction: entity.Transaction{
+				ID:          "txn-max",
+				Description: "Maximum split",
+				OccurredAt:  occurredAt,
+				CreatedAt:   createdAt,
+			},
+			Summary: entity.TransactionSummary{
+				ID:                  "txn-max",
+				TransactionID:       "txn-max",
+				Description:         "Maximum split",
+				OccurredAt:          occurredAt,
+				DisplayAmount:       testDecimal(t, "-16"),
+				DisplayAccountID:    "account-00",
+				DisplayKind:         entity.DisplayKindSplit,
+				DisplayAccountCount: entity.MaxPostings,
+			},
+			Idempotency: port.IdempotencyRecord{
+				KeyHash:       "max-hash-1",
+				RequestHash:   "max-request-hash-1",
+				TransactionID: "txn-max",
+				CreatedAt:     createdAt,
+			},
+		}
+		for index := 0; index < entity.MaxPostings; index++ {
+			accountID := fmt.Sprintf("account-%02d", index)
+			amount := "-1"
+			if index >= entity.MaxPostings/2 {
+				amount = "1"
+			}
+			postingID := fmt.Sprintf("post-%02d", index)
+			plan.Postings = append(plan.Postings, entity.Posting{
+				ID:            postingID,
+				TransactionID: "txn-max",
+				AccountID:     accountID,
+				Amount:        testDecimal(t, amount),
+			})
+			plan.StatementEntries = append(plan.StatementEntries, entity.AccountStatementEntry{
+				ID:                    postingID,
+				TransactionID:         "txn-max",
+				AccountID:             accountID,
+				Amount:                testDecimal(t, amount),
+				Description:           "Maximum split",
+				TransactionOccurredAt: occurredAt,
+			})
+			plan.BalanceDeltas = append(plan.BalanceDeltas, port.BalanceDelta{
+				AccountID: accountID,
+				Amount:    testDecimal(t, amount),
+			})
+		}
+
+		var captured *dynamodbclient.TransactWriteItemsInput
+		client := &fakeDynamoDBClient{
+			transactWriteItems: func(ctx context.Context, input *dynamodbclient.TransactWriteItemsInput) error {
+				captured = input
+				return nil
+			},
+		}
+		unitOfWork := NewDynamoDBUnitOfWork(client, "table")
+
+		if err := unitOfWork.Commit(context.Background(), plan); err != nil {
+			t.Fatalf("got %v, want %v", err, nil)
+		}
+		if len(captured.TransactItems) != 99 {
+			t.Errorf("got %d transact items, want %d", len(captured.TransactItems), 99)
+		}
+		if len(captured.TransactItems) > 100 {
+			t.Errorf("got %d transact items, want at most 100", len(captured.TransactItems))
 		}
 	})
 }

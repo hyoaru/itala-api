@@ -3,6 +3,7 @@ package ledger
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -237,6 +238,153 @@ func TestReverseTransaction_Execute(t *testing.T) {
 		}
 		if len(detail.Postings) != 2 {
 			t.Errorf("got %d detail postings, want %d", len(detail.Postings), 2)
+		}
+	})
+
+	t.Run("reverses split transaction across three accounts and restores balances", func(t *testing.T) {
+		fixture := newReversalFixture(t)
+		originalOccurredAt := time.Date(2026, 11, 20, 1, 41, 0, 0, time.UTC)
+		originalCreatedAt := time.Date(2026, 11, 20, 1, 42, 0, 0, time.UTC)
+		fixture.balances = map[string]valueobject.Decimal{
+			"cash-id":      mustDecimal(t, "-850.00"),
+			"groceries-id": mustDecimal(t, "600.00"),
+			"transport-id": mustDecimal(t, "250.00"),
+		}
+		fixture.summaries = map[string]struct{}{
+			"TRANSACTION_SUMMARY#2026-11-20T01:41:00Z#orig-id": {},
+		}
+		fixture.entries = map[string]struct{}{
+			"ACCOUNT_STATEMENT_ENTRY#cash-id#2026-11-20T01:41:00Z#post-1":      {},
+			"ACCOUNT_STATEMENT_ENTRY#groceries-id#2026-11-20T01:41:00Z#post-2": {},
+			"ACCOUNT_STATEMENT_ENTRY#transport-id#2026-11-20T01:41:00Z#post-3": {},
+		}
+		fixture.transactions.detail = port.TransactionDetail{
+			Transaction: entity.Transaction{
+				ID:          "orig-id",
+				Description: "Split shopping",
+				OccurredAt:  originalOccurredAt,
+				CreatedAt:   originalCreatedAt,
+			},
+			Postings: []entity.Posting{
+				{ID: "post-1", TransactionID: "orig-id", AccountID: "cash-id", Amount: mustDecimal(t, "-850.00")},
+				{ID: "post-2", TransactionID: "orig-id", AccountID: "groceries-id", Amount: mustDecimal(t, "600.00")},
+				{ID: "post-3", TransactionID: "orig-id", AccountID: "transport-id", Amount: mustDecimal(t, "250.00")},
+			},
+		}
+		fixture.accounts.seed("user-1", account.Account{ID: "transport-id", Name: "Transport", Type: "expense"})
+		useCase := NewReverseTransaction(fixture.transactions, fixture.unitOfWork, fixture.accounts)
+
+		got, err := useCase.Execute(context.Background(), standardReverseRequest())
+		if err != nil {
+			t.Fatalf("got %v, want %v", err, nil)
+		}
+		if fixture.unitOfWork.commitCalls != 1 {
+			t.Fatalf("got %d commit calls, want %d", fixture.unitOfWork.commitCalls, 1)
+		}
+		plan := fixture.unitOfWork.plans[0]
+		if plan.Transaction.ID != got.ID || plan.Transaction.Description != "Split shopping" {
+			t.Errorf("got transaction %+v", plan.Transaction)
+		}
+		if len(plan.Postings) != 3 {
+			t.Fatalf("got %d postings, want %d", len(plan.Postings), 3)
+		}
+		wantPostings := []struct {
+			accountID string
+			amount    string
+		}{
+			{accountID: "cash-id", amount: "850"},
+			{accountID: "groceries-id", amount: "-600"},
+			{accountID: "transport-id", amount: "-250"},
+		}
+		postingIDs := make(map[string]struct{}, len(plan.Postings))
+		for index, posting := range plan.Postings {
+			if posting.ID == "post-1" || posting.ID == "post-2" || posting.ID == "post-3" {
+				t.Errorf("got reused posting id %v", posting.ID)
+			}
+			if _, exists := postingIDs[posting.ID]; exists {
+				t.Errorf("got duplicate posting id %v", posting.ID)
+			}
+			postingIDs[posting.ID] = struct{}{}
+			if posting.AccountID != wantPostings[index].accountID || posting.Amount.String() != wantPostings[index].amount {
+				t.Errorf("got posting %+v, want %+v", posting, wantPostings[index])
+			}
+		}
+		if len(plan.BalanceDeltas) != 3 {
+			t.Fatalf("got %d balance deltas, want %d", len(plan.BalanceDeltas), 3)
+		}
+		for index, delta := range plan.BalanceDeltas {
+			if delta.AccountID != wantPostings[index].accountID || delta.Amount.String() != wantPostings[index].amount {
+				t.Errorf("got delta %+v, want %+v", delta, wantPostings[index])
+			}
+		}
+		if plan.Reversal == nil || len(plan.Reversal.OriginalPostings) != 3 {
+			t.Fatalf("got reversal plan %+v, want 3 original postings", plan.Reversal)
+		}
+		itemCount := len(plan.Postings) + len(plan.BalanceDeltas) + len(plan.Reversal.OriginalPostings) + 3
+		if itemCount > 100 {
+			t.Errorf("got %d transact items, want at most 100", itemCount)
+		}
+		for accountID, balance := range fixture.balances {
+			if !balance.IsZero() {
+				t.Errorf("got %s balance %v, want zero", accountID, balance.String())
+			}
+		}
+		if len(fixture.summaries) != 0 || len(fixture.entries) != 0 {
+			t.Errorf("got summaries %v entries %v, want empty", fixture.summaries, fixture.entries)
+		}
+	})
+
+	t.Run("keeps reversal within transaction item limit at 32 postings", func(t *testing.T) {
+		fixture := newReversalFixture(t)
+		originalOccurredAt := time.Date(2026, 11, 20, 1, 41, 0, 0, time.UTC)
+		originalCreatedAt := time.Date(2026, 11, 20, 1, 42, 0, 0, time.UTC)
+		fixture.balances = make(map[string]valueobject.Decimal, entity.MaxPostings)
+		fixture.entries = make(map[string]struct{}, entity.MaxPostings)
+		postings := make([]entity.Posting, 0, entity.MaxPostings)
+		originalOccurredAtKey := entity.FormatOccurredAt(originalOccurredAt)
+		for index := 0; index < entity.MaxPostings; index++ {
+			accountID := fmt.Sprintf("account-%02d", index)
+			accountType := account.AccountType("asset")
+			amount := "-1"
+			if index >= entity.MaxPostings/2 {
+				accountType = "expense"
+				amount = "1"
+			}
+			fixture.accounts.seed("user-1", account.Account{ID: accountID, Name: accountID, Type: accountType})
+			fixture.balances[accountID] = mustDecimal(t, amount)
+			postingID := fmt.Sprintf("post-%02d", index)
+			postings = append(postings, entity.Posting{
+				ID:            postingID,
+				TransactionID: "orig-id",
+				AccountID:     accountID,
+				Amount:        mustDecimal(t, amount),
+			})
+			fixture.entries["ACCOUNT_STATEMENT_ENTRY#"+accountID+"#"+originalOccurredAtKey+"#"+postingID] = struct{}{}
+		}
+		fixture.transactions.detail = port.TransactionDetail{
+			Transaction: entity.Transaction{
+				ID:          "orig-id",
+				Description: "Maximum split",
+				OccurredAt:  originalOccurredAt,
+				CreatedAt:   originalCreatedAt,
+			},
+			Postings: postings,
+		}
+		useCase := NewReverseTransaction(fixture.transactions, fixture.unitOfWork, fixture.accounts)
+
+		if _, err := useCase.Execute(context.Background(), standardReverseRequest()); err != nil {
+			t.Fatalf("got %v, want %v", err, nil)
+		}
+		plan := fixture.unitOfWork.plans[0]
+		if len(plan.Postings) != entity.MaxPostings || len(plan.BalanceDeltas) != entity.MaxPostings {
+			t.Fatalf("got %d postings and %d deltas, want %d each", len(plan.Postings), len(plan.BalanceDeltas), entity.MaxPostings)
+		}
+		itemCount := len(plan.Postings) + len(plan.BalanceDeltas) + len(plan.Reversal.OriginalPostings) + 3
+		if itemCount > 100 {
+			t.Errorf("got %d transact items, want at most 100", itemCount)
+		}
+		if len(fixture.entries) != 0 {
+			t.Errorf("got %d entries, want empty", len(fixture.entries))
 		}
 	})
 

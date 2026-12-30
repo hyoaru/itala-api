@@ -3,6 +3,7 @@ package ledger
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -145,6 +146,218 @@ func TestRecordTransaction_Execute(t *testing.T) {
 		}
 		if !plan.Idempotency.CreatedAt.Equal(plan.Transaction.CreatedAt) {
 			t.Errorf("got %v, want %v", plan.Idempotency.CreatedAt, plan.Transaction.CreatedAt)
+		}
+	})
+
+	t.Run("records three-leg split transaction and projections", func(t *testing.T) {
+		fixture := newRecordFixture(t)
+		fixture.seedStandardAccounts()
+		fixture.accounts.seed("user-1", account.Account{ID: "transport-id", Name: "Transport", Type: "expense"})
+		useCase := NewRecordTransaction(fixture.transactions, fixture.unitOfWork, fixture.accounts)
+
+		request := RecordTransactionRequest{
+			UserID:         "user-1",
+			Description:    "Split shopping",
+			OccurredAt:     "2026-11-20T09:41:00+08:00",
+			IdempotencyKey: "split-key-1",
+			Postings: []RecordTransactionPosting{
+				{AccountID: "cash-id", Amount: mustDecimal(t, "-850.00")},
+				{AccountID: "groceries-id", Amount: mustDecimal(t, "600.00")},
+				{AccountID: "transport-id", Amount: mustDecimal(t, "250.00")},
+			},
+		}
+
+		got, err := useCase.Execute(context.Background(), request)
+		if err != nil {
+			t.Fatalf("got %v, want %v", err, nil)
+		}
+
+		if got.DisplayAmount.String() != "-850" {
+			t.Errorf("got %v, want %v", got.DisplayAmount.String(), "-850")
+		}
+		if got.DisplayAccountID != "cash-id" {
+			t.Errorf("got %v, want %v", got.DisplayAccountID, "cash-id")
+		}
+		if got.DisplayKind != entity.DisplayKindSplit {
+			t.Errorf("got %v, want %v", got.DisplayKind, entity.DisplayKindSplit)
+		}
+		if got.DisplayAccountCount != 3 {
+			t.Errorf("got %d, want %d", got.DisplayAccountCount, 3)
+		}
+
+		if fixture.unitOfWork.commitCalls != 1 {
+			t.Fatalf("got %d commit calls, want %d", fixture.unitOfWork.commitCalls, 1)
+		}
+		plan := fixture.unitOfWork.plans[0]
+
+		if len(plan.Postings) != 3 {
+			t.Fatalf("got %d postings, want %d", len(plan.Postings), 3)
+		}
+		wantPostings := []struct {
+			accountID string
+			amount    string
+		}{
+			{accountID: "cash-id", amount: "-850"},
+			{accountID: "groceries-id", amount: "600"},
+			{accountID: "transport-id", amount: "250"},
+		}
+		postingIDs := make(map[string]struct{}, len(plan.Postings))
+		for index, posting := range plan.Postings {
+			if _, exists := postingIDs[posting.ID]; exists {
+				t.Errorf("got duplicate posting id %v", posting.ID)
+			}
+			postingIDs[posting.ID] = struct{}{}
+			if posting.AccountID != wantPostings[index].accountID || posting.Amount.String() != wantPostings[index].amount {
+				t.Errorf("got posting %+v, want %+v", posting, wantPostings[index])
+			}
+		}
+
+		if len(plan.StatementEntries) != 3 {
+			t.Fatalf("got %d statement entries, want %d", len(plan.StatementEntries), 3)
+		}
+		entryIDs := make(map[string]struct{}, len(plan.StatementEntries))
+		for index, entry := range plan.StatementEntries {
+			if _, exists := entryIDs[entry.ID]; exists {
+				t.Errorf("got duplicate statement entry id %v", entry.ID)
+			}
+			entryIDs[entry.ID] = struct{}{}
+			if entry.ID != plan.Postings[index].ID {
+				t.Errorf("entry id %v, want posting id %v", entry.ID, plan.Postings[index].ID)
+			}
+			if entry.AccountID != wantPostings[index].accountID || entry.Amount.String() != wantPostings[index].amount {
+				t.Errorf("got entry %+v, want account %v amount %v", entry, wantPostings[index].accountID, wantPostings[index].amount)
+			}
+		}
+
+		if len(plan.BalanceDeltas) != 3 {
+			t.Fatalf("got %d balance deltas, want %d", len(plan.BalanceDeltas), 3)
+		}
+		gotDeltas := make(map[string]string, len(plan.BalanceDeltas))
+		for _, delta := range plan.BalanceDeltas {
+			gotDeltas[delta.AccountID] = delta.Amount.String()
+		}
+		wantDeltas := map[string]string{
+			"cash-id":      "-850",
+			"groceries-id": "600",
+			"transport-id": "250",
+		}
+		for accountID, wantAmount := range wantDeltas {
+			if gotDeltas[accountID] != wantAmount {
+				t.Errorf("got %s delta %v, want %v", accountID, gotDeltas[accountID], wantAmount)
+			}
+		}
+
+		if plan.Summary.DisplayAmount.String() != "-850" || plan.Summary.DisplayAccountID != "cash-id" {
+			t.Errorf("got summary %+v", plan.Summary)
+		}
+		if plan.Summary.DisplayKind != entity.DisplayKindSplit || plan.Summary.DisplayAccountCount != 3 {
+			t.Errorf("got summary %+v", plan.Summary)
+		}
+	})
+
+	t.Run("aggregates duplicate account legs across three accounts", func(t *testing.T) {
+		fixture := newRecordFixture(t)
+		fixture.seedStandardAccounts()
+		fixture.accounts.seed("user-1", account.Account{ID: "transport-id", Name: "Transport", Type: "expense"})
+		useCase := NewRecordTransaction(fixture.transactions, fixture.unitOfWork, fixture.accounts)
+
+		request := RecordTransactionRequest{
+			UserID:         "user-1",
+			Description:    "Split with repeated cash leg",
+			OccurredAt:     "2026-11-20T09:41:00+08:00",
+			IdempotencyKey: "split-duplicate-key-1",
+			Postings: []RecordTransactionPosting{
+				{AccountID: "cash-id", Amount: mustDecimal(t, "-850.00")},
+				{AccountID: "cash-id", Amount: mustDecimal(t, "100.00")},
+				{AccountID: "groceries-id", Amount: mustDecimal(t, "500.00")},
+				{AccountID: "transport-id", Amount: mustDecimal(t, "250.00")},
+			},
+		}
+
+		got, err := useCase.Execute(context.Background(), request)
+		if err != nil {
+			t.Fatalf("got %v, want %v", err, nil)
+		}
+		if got.DisplayAmount.String() != "-750" || got.DisplayAccountID != "cash-id" {
+			t.Errorf("got display %+v", got)
+		}
+		if got.DisplayKind != entity.DisplayKindSplit || got.DisplayAccountCount != 3 {
+			t.Errorf("got display %+v, want split across 3 accounts", got)
+		}
+
+		plan := fixture.unitOfWork.plans[0]
+		if len(plan.Postings) != 4 || len(plan.StatementEntries) != 4 {
+			t.Fatalf("got %d postings and %d entries, want 4 and 4", len(plan.Postings), len(plan.StatementEntries))
+		}
+		entryIDs := make(map[string]struct{}, len(plan.StatementEntries))
+		for _, entry := range plan.StatementEntries {
+			if _, exists := entryIDs[entry.ID]; exists {
+				t.Errorf("got duplicate statement entry id %v", entry.ID)
+			}
+			entryIDs[entry.ID] = struct{}{}
+		}
+		if len(plan.BalanceDeltas) != 3 {
+			t.Fatalf("got %d balance deltas, want %d", len(plan.BalanceDeltas), 3)
+		}
+		for _, delta := range plan.BalanceDeltas {
+			switch delta.AccountID {
+			case "cash-id":
+				if delta.Amount.String() != "-750" {
+					t.Errorf("got cash delta %v, want -750", delta.Amount.String())
+				}
+			case "groceries-id":
+				if delta.Amount.String() != "500" {
+					t.Errorf("got groceries delta %v, want 500", delta.Amount.String())
+				}
+			case "transport-id":
+				if delta.Amount.String() != "250" {
+					t.Errorf("got transport delta %v, want 250", delta.Amount.String())
+				}
+			default:
+				t.Errorf("got unexpected delta %+v", delta)
+			}
+		}
+	})
+
+	t.Run("accepts maximum of 32 postings within transaction item limit", func(t *testing.T) {
+		fixture := newRecordFixture(t)
+		request := RecordTransactionRequest{
+			UserID:         "user-1",
+			Description:    "Maximum split",
+			OccurredAt:     "2026-11-20T09:41:00+08:00",
+			IdempotencyKey: "split-max-key-1",
+		}
+		for index := 0; index < entity.MaxPostings; index++ {
+			accountID := fmt.Sprintf("account-%02d", index)
+			accountType := account.AccountType("asset")
+			amount := "-1"
+			if index >= entity.MaxPostings/2 {
+				accountType = "expense"
+				amount = "1"
+			}
+			fixture.accounts.seed("user-1", account.Account{ID: accountID, Name: accountID, Type: accountType})
+			request.Postings = append(request.Postings, RecordTransactionPosting{
+				AccountID: accountID,
+				Amount:    mustDecimal(t, amount),
+			})
+		}
+		useCase := NewRecordTransaction(fixture.transactions, fixture.unitOfWork, fixture.accounts)
+
+		got, err := useCase.Execute(context.Background(), request)
+		if err != nil {
+			t.Fatalf("got %v, want %v", err, nil)
+		}
+		if got.DisplayKind != entity.DisplayKindSplit || got.DisplayAccountCount != entity.MaxPostings {
+			t.Errorf("got display %+v, want split across %d accounts", got, entity.MaxPostings)
+		}
+
+		plan := fixture.unitOfWork.plans[0]
+		if len(plan.Postings) != entity.MaxPostings || len(plan.StatementEntries) != entity.MaxPostings || len(plan.BalanceDeltas) != entity.MaxPostings {
+			t.Fatalf("got %d postings, %d entries, %d deltas, want %d each", len(plan.Postings), len(plan.StatementEntries), len(plan.BalanceDeltas), entity.MaxPostings)
+		}
+		itemCount := 2*len(plan.Postings) + len(plan.BalanceDeltas) + 3
+		if itemCount > 100 {
+			t.Errorf("got %d transact items, want at most 100", itemCount)
 		}
 	})
 
@@ -335,6 +548,24 @@ func TestRecordTransaction_Execute(t *testing.T) {
 				wantError: entity.ErrInvalidPostingAmount,
 			},
 			{
+				name: "unbalanced three postings",
+				mutate: func(t *testing.T, request *RecordTransactionRequest) {
+					request.Postings = []RecordTransactionPosting{
+						{AccountID: "cash-id", Amount: mustDecimal(t, "-850.00")},
+						{AccountID: "groceries-id", Amount: mustDecimal(t, "600.00")},
+						{AccountID: "transport-id", Amount: mustDecimal(t, "200.00")},
+					}
+				},
+				wantError: entity.ErrInvalidPostingSum,
+			},
+			{
+				name: "zero postings",
+				mutate: func(t *testing.T, request *RecordTransactionRequest) {
+					request.Postings = nil
+				},
+				wantError: entity.ErrInvalidPostingCount,
+			},
+			{
 				name: "one posting",
 				mutate: func(t *testing.T, request *RecordTransactionRequest) {
 					request.Postings = request.Postings[:1]
@@ -342,9 +573,20 @@ func TestRecordTransaction_Execute(t *testing.T) {
 				wantError: entity.ErrInvalidPostingCount,
 			},
 			{
-				name: "three postings",
+				name: "33 postings",
 				mutate: func(t *testing.T, request *RecordTransactionRequest) {
-					request.Postings = append(request.Postings, RecordTransactionPosting{AccountID: "cash-id", Amount: mustDecimal(t, "0.01")})
+					postings := make([]RecordTransactionPosting, 0, entity.MaxPostings+1)
+					postings = append(postings, RecordTransactionPosting{
+						AccountID: "cash-id",
+						Amount:    mustDecimal(t, "-32"),
+					})
+					for index := 0; index < entity.MaxPostings; index++ {
+						postings = append(postings, RecordTransactionPosting{
+							AccountID: "cash-id",
+							Amount:    mustDecimal(t, "1"),
+						})
+					}
+					request.Postings = postings
 				},
 				wantError: entity.ErrInvalidPostingCount,
 			},

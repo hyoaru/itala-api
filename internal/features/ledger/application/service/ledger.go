@@ -230,7 +230,7 @@ func normalizeInput(input RecordInput) (normalizedInput, error) {
 		return normalizedInput{}, err
 	}
 
-	if len(input.Postings) != 2 {
+	if len(input.Postings) < entity.MinPostings || len(input.Postings) > entity.MaxPostings {
 		return normalizedInput{}, entity.ErrInvalidPostingCount
 	}
 

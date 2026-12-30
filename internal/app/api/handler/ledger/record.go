@@ -47,6 +47,11 @@ func (h *LedgerHandler) Record(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if len(request.Postings) < ledger.MinPostings || len(request.Postings) > ledger.MaxPostings {
+		res.WriteError(w, "INVALID_REQUEST", "invalid request body", http.StatusBadRequest)
+		return
+	}
+
 	postings := make([]ledger.RecordTransactionPosting, 0, len(request.Postings))
 	for _, posting := range request.Postings {
 		amount, err := valueobject.NewDecimal(posting.Amount)

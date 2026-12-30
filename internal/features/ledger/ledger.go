@@ -17,6 +17,11 @@ type TransactionSummary = entity.TransactionSummary
 type AccountStatementEntry = entity.AccountStatementEntry
 type DisplayKind = entity.DisplayKind
 
+const (
+	MinPostings = entity.MinPostings
+	MaxPostings = entity.MaxPostings
+)
+
 type TransactionRepository = port.TransactionRepository
 type BalanceRepository = port.BalanceRepository
 type LedgerUnitOfWork = port.LedgerUnitOfWork
