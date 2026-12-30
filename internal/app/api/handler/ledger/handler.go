@@ -10,6 +10,7 @@ type LedgerHandler struct {
 	ReverseTransaction  usecase.UseCase[ledger.ReverseTransactionRequest, ledger.ReverseTransactionResponse]
 	GetTransaction      usecase.UseCase[ledger.GetTransactionRequest, ledger.GetTransactionResponse]
 	ListActivity        usecase.UseCase[ledger.ListActivityRequest, ledger.ListActivityResponse]
+	ListReversedEntries usecase.UseCase[ledger.ListReversedEntriesRequest, ledger.ListReversedEntriesResponse]
 	GetAccountStatement usecase.UseCase[ledger.GetAccountStatementRequest, ledger.GetAccountStatementResponse]
 	GetDashboard        usecase.UseCase[ledger.GetDashboardRequest, ledger.GetDashboardResponse]
 }

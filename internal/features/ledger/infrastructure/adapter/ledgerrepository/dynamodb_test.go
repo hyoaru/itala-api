@@ -601,6 +601,7 @@ func TestDynamoDBTransactionRepository_FindOne(t *testing.T) {
 	createdAt := occurredAt.Add(2 * time.Second)
 	reversedAt := occurredAt.Add(time.Hour)
 	reversedBy := "reversal-1"
+	reversedByOccurredAt := occurredAt.Add(time.Hour)
 
 	t.Run("queries strongly consistently and parses header before postings", func(t *testing.T) {
 		var captured *dynamodbclient.QueryInput
@@ -617,6 +618,7 @@ func TestDynamoDBTransactionRepository_FindOne(t *testing.T) {
 						CreatedAt:               "2026-11-20T01:41:02Z",
 						ReversedAt:              stringPointer("2026-11-20T02:41:00Z"),
 						ReversedByTransactionID: &reversedBy,
+						ReversedByOccurredAt:    stringPointer("2026-11-20T02:41:00Z"),
 					},
 					{
 						SK:            "TRANSACTION#2026-11-20T01:41:00Z#txn-1#POSTING#post-1",
@@ -677,6 +679,9 @@ func TestDynamoDBTransactionRepository_FindOne(t *testing.T) {
 		if got.Transaction.ReversedByTransactionID != reversedBy {
 			t.Errorf("got %v, want %v", got.Transaction.ReversedByTransactionID, reversedBy)
 		}
+		if got.Transaction.ReversedByOccurredAt == nil || !got.Transaction.ReversedByOccurredAt.Equal(reversedByOccurredAt) {
+			t.Errorf("got reversed_by_occurred_at %v, want %v", got.Transaction.ReversedByOccurredAt, reversedByOccurredAt)
+		}
 		if len(got.Postings) != 2 {
 			t.Fatalf("got %d postings, want %d", len(got.Postings), 2)
 		}
@@ -685,6 +690,54 @@ func TestDynamoDBTransactionRepository_FindOne(t *testing.T) {
 		}
 		if got.Postings[1].ID != "post-2" || got.Postings[1].AccountID != "groceries-id" || got.Postings[1].Amount.String() != "1250" {
 			t.Errorf("got posting %+v", got.Postings[1])
+		}
+	})
+
+	t.Run("parses reversal back-links on reversal header", func(t *testing.T) {
+		reversalOccurredAt := time.Date(2026, 11, 22, 2, 15, 0, 0, time.UTC)
+		reversesID := "orig-id"
+		reversesOccurredAt := "2026-11-20T01:41:00Z"
+		client := &fakeDynamoDBClient{
+			query: func(ctx context.Context, input *dynamodbclient.QueryInput, output any) (dynamodbclient.QueryOutput, error) {
+				items := output.(*[]ledgerItem)
+				*items = []ledgerItem{
+					{
+						SK:                    "TRANSACTION#2026-11-22T02:15:00Z#rev-id",
+						ID:                    "rev-id",
+						Description:           "Weekly groceries",
+						OccurredAt:            "2026-11-22T02:15:00Z",
+						CreatedAt:             "2026-11-22T02:15:02Z",
+						ReversesTransactionID: &reversesID,
+						ReversesOccurredAt:    &reversesOccurredAt,
+					},
+					{
+						SK:            "TRANSACTION#2026-11-22T02:15:00Z#rev-id#POSTING#rev-post-1",
+						ID:            "rev-post-1",
+						TransactionID: "rev-id",
+						AccountID:     "cash-id",
+						Amount:        attributevalue.Number("1250"),
+					},
+				}
+				return dynamodbclient.QueryOutput{}, nil
+			},
+		}
+		repository := NewDynamoDBTransactionRepository(client, "table")
+
+		got, err := repository.FindOne(context.Background(), "user-1", "rev-id", reversalOccurredAt)
+		if err != nil {
+			t.Fatalf("got %v, want %v", err, nil)
+		}
+		if got.Transaction.ReversesTransactionID != "orig-id" {
+			t.Errorf("got reverses_transaction_id %q, want orig-id", got.Transaction.ReversesTransactionID)
+		}
+		if got.Transaction.ReversesOccurredAt == nil || !got.Transaction.ReversesOccurredAt.Equal(occurredAt) {
+			t.Errorf("got reverses_occurred_at %v, want %v", got.Transaction.ReversesOccurredAt, occurredAt)
+		}
+		if got.Transaction.ReversedByOccurredAt != nil || got.Transaction.ReversedByTransactionID != "" || got.Transaction.ReversedAt != nil {
+			t.Errorf("got unexpected reversed markers %+v", got.Transaction)
+		}
+		if len(got.Postings) != 1 || got.Postings[0].Amount.String() != "1250" {
+			t.Errorf("got reversal postings %+v", got.Postings)
 		}
 	})
 
@@ -1199,6 +1252,301 @@ func TestDynamoDBTransactionRepository_ListStatementEntries(t *testing.T) {
 	})
 }
 
+func TestDynamoDBTransactionRepository_FindSummary(t *testing.T) {
+	occurredAt := time.Date(2026, 11, 20, 1, 41, 0, 0, time.UTC)
+
+	t.Run("gets summary strongly consistently", func(t *testing.T) {
+		var captured *dynamodbclient.GetItemInput
+		client := &fakeDynamoDBClient{
+			getItem: func(ctx context.Context, input *dynamodbclient.GetItemInput, output any) error {
+				captured = input
+				item := output.(*transactionSummaryItem)
+				item.ID = "txn-1"
+				item.TransactionID = "txn-1"
+				item.Description = "Weekly groceries"
+				item.OccurredAt = "2026-11-20T01:41:00Z"
+				item.DisplayAmount = attributevalue.Number("-1250")
+				item.DisplayAccountID = "cash-id"
+				item.DisplayKind = "expense"
+				item.DisplayAccountCount = 2
+				return nil
+			},
+		}
+		repository := NewDynamoDBTransactionRepository(client, "table")
+
+		got, err := repository.FindSummary(context.Background(), "user-1", "txn-1", occurredAt)
+		if err != nil {
+			t.Fatalf("got %v, want %v", err, nil)
+		}
+
+		if captured.TableName != "table" {
+			t.Errorf("got %v, want %v", captured.TableName, "table")
+		}
+		if captured.ConsistentRead == nil || !*captured.ConsistentRead {
+			t.Errorf("got consistent read %v, want true", captured.ConsistentRead)
+		}
+		if captured.Key["PK"] != "USER#user-1" || captured.Key["SK"] != "TRANSACTION_SUMMARY#2026-11-20T01:41:00Z#txn-1" {
+			t.Errorf("got key %v", captured.Key)
+		}
+		if got.ID != "txn-1" || got.DisplayAmount.String() != "-1250" || got.DisplayKind != entity.DisplayKindExpense {
+			t.Errorf("got %+v", got)
+		}
+	})
+
+	t.Run("missing summary maps to transaction not found", func(t *testing.T) {
+		client := &fakeDynamoDBClient{
+			getItem: func(ctx context.Context, input *dynamodbclient.GetItemInput, output any) error {
+				return dynamodbclient.ErrItemNotFound
+			},
+		}
+		repository := NewDynamoDBTransactionRepository(client, "table")
+
+		_, err := repository.FindSummary(context.Background(), "user-1", "txn-1", occurredAt)
+
+		if !errors.Is(err, port.ErrTransactionNotFound) {
+			t.Errorf("got %v, want %v", err, port.ErrTransactionNotFound)
+		}
+	})
+
+	t.Run("get error wrapped", func(t *testing.T) {
+		boom := errors.New("boom")
+		client := &fakeDynamoDBClient{
+			getItem: func(ctx context.Context, input *dynamodbclient.GetItemInput, output any) error {
+				return boom
+			},
+		}
+		repository := NewDynamoDBTransactionRepository(client, "table")
+
+		_, err := repository.FindSummary(context.Background(), "user-1", "txn-1", occurredAt)
+
+		if !errors.Is(err, boom) {
+			t.Errorf("got %v, want %v", err, boom)
+		}
+	})
+}
+
+func TestDynamoDBTransactionRepository_ListReversedEntries(t *testing.T) {
+	originalOccurredAt := time.Date(2026, 11, 20, 1, 41, 0, 0, time.UTC)
+	reversalOccurredAt := time.Date(2026, 11, 22, 2, 15, 0, 0, time.UTC)
+
+	t.Run("queries paired reversed entries descending strongly consistently", func(t *testing.T) {
+		var captured *dynamodbclient.QueryInput
+		client := &fakeDynamoDBClient{
+			query: func(ctx context.Context, input *dynamodbclient.QueryInput, output any) (dynamodbclient.QueryOutput, error) {
+				captured = input
+				items := output.(*[]reversedEntryItem)
+				*items = []reversedEntryItem{
+					{
+						OriginalID:                  "orig-2",
+						OriginalOccurredAt:          "2026-11-25T08:00:00Z",
+						ReversalID:                  "rev-2",
+						ReversalOccurredAt:          "2026-11-26T08:00:00Z",
+						Description:                 "Newer groceries",
+						OriginalDisplayAmount:       attributevalue.Number("-500"),
+						OriginalDisplayAccountID:    "cash-id",
+						OriginalDisplayKind:         "expense",
+						OriginalDisplayAccountCount: 2,
+						ReversalDisplayAmount:       attributevalue.Number("500"),
+						ReversalDisplayAccountID:    "cash-id",
+						ReversalKind:                "reversal",
+						ReversalDisplayAccountCount: 2,
+					},
+					{
+						OriginalID:                  "orig-1",
+						OriginalOccurredAt:          "2026-11-20T01:41:00Z",
+						ReversalID:                  "rev-1",
+						ReversalOccurredAt:          "2026-11-22T02:15:00Z",
+						Description:                 "Weekly groceries",
+						OriginalDisplayAmount:       attributevalue.Number("-1250"),
+						OriginalDisplayAccountID:    "cash-id",
+						OriginalDisplayKind:         "expense",
+						OriginalDisplayAccountCount: 2,
+						ReversalDisplayAmount:       attributevalue.Number("1250"),
+						ReversalDisplayAccountID:    "cash-id",
+						ReversalKind:                "reversal",
+						ReversalDisplayAccountCount: 2,
+					},
+				}
+				return dynamodbclient.QueryOutput{}, nil
+			},
+		}
+		repository := NewDynamoDBTransactionRepository(client, "table")
+
+		got, err := repository.ListReversedEntries(context.Background(), "user-1", port.ReversedEntryQuery{Limit: 40})
+		if err != nil {
+			t.Fatalf("got %v, want %v", err, nil)
+		}
+
+		if captured.TableName != "table" {
+			t.Errorf("got %v, want %v", captured.TableName, "table")
+		}
+		if captured.IndexName != nil {
+			t.Errorf("got index %v, want nil", captured.IndexName)
+		}
+		if captured.ConsistentRead == nil || !*captured.ConsistentRead {
+			t.Errorf("got consistent read %v, want true", captured.ConsistentRead)
+		}
+		if captured.ScanIndexForward == nil || *captured.ScanIndexForward {
+			t.Errorf("got scan forward %v, want false", captured.ScanIndexForward)
+		}
+		if captured.Limit == nil || *captured.Limit != 40 {
+			t.Errorf("got limit %v, want 40", captured.Limit)
+		}
+		if captured.KeyConditionExpression == nil || *captured.KeyConditionExpression != "PK = :pk AND begins_with(SK, :sk)" {
+			t.Errorf("got key condition %v", captured.KeyConditionExpression)
+		}
+		if captured.ExpressionAttributeValues[":pk"] != "USER#user-1" {
+			t.Errorf("got :pk %v", captured.ExpressionAttributeValues[":pk"])
+		}
+		if captured.ExpressionAttributeValues[":sk"] != "REVERSED_ENTRY#" {
+			t.Errorf("got :sk %v", captured.ExpressionAttributeValues[":sk"])
+		}
+		if captured.FilterExpression != nil {
+			t.Errorf("got filter %v, want nil", captured.FilterExpression)
+		}
+		if got.NextCursor != nil {
+			t.Errorf("got cursor %v, want %v", got.NextCursor, nil)
+		}
+		if len(got.Entries) != 2 {
+			t.Fatalf("got %d entries, want %d", len(got.Entries), 2)
+		}
+		first := got.Entries[0]
+		if first.OriginalID != "orig-2" || first.ReversalID != "rev-2" || first.Description != "Newer groceries" {
+			t.Errorf("got first entry %+v", first)
+		}
+		if !first.OriginalOccurredAt.Equal(time.Date(2026, 11, 25, 8, 0, 0, 0, time.UTC)) ||
+			!first.ReversalOccurredAt.Equal(time.Date(2026, 11, 26, 8, 0, 0, 0, time.UTC)) {
+			t.Errorf("got first occurred_at %+v", first)
+		}
+		if first.OriginalDisplayAmount.String() != "-500" || first.ReversalDisplayAmount.String() != "500" ||
+			first.OriginalDisplayKind != entity.DisplayKindExpense || first.ReversalKind != entity.ReversalKind ||
+			first.OriginalDisplayAccountCount != 2 || first.ReversalDisplayAccountCount != 2 {
+			t.Errorf("got first display fields %+v", first)
+		}
+		second := got.Entries[1]
+		if second.OriginalID != "orig-1" || second.ReversalID != "rev-1" {
+			t.Errorf("got second entry %+v", second)
+		}
+		if !second.OriginalOccurredAt.Equal(originalOccurredAt) || !second.ReversalOccurredAt.Equal(reversalOccurredAt) {
+			t.Errorf("got second occurred_at %+v", second)
+		}
+	})
+
+	t.Run("empty result returns empty list and no cursor", func(t *testing.T) {
+		client := &fakeDynamoDBClient{
+			query: func(ctx context.Context, input *dynamodbclient.QueryInput, output any) (dynamodbclient.QueryOutput, error) {
+				return dynamodbclient.QueryOutput{}, nil
+			},
+		}
+		repository := NewDynamoDBTransactionRepository(client, "table")
+
+		got, err := repository.ListReversedEntries(context.Background(), "user-1", port.ReversedEntryQuery{Limit: 40})
+		if err != nil {
+			t.Fatalf("got %v, want %v", err, nil)
+		}
+		if len(got.Entries) != 0 {
+			t.Fatalf("got %d entries, want %d", len(got.Entries), 0)
+		}
+		if got.NextCursor != nil {
+			t.Errorf("got cursor %v, want %v", got.NextCursor, nil)
+		}
+	})
+
+	t.Run("cursor round trips as last evaluated key", func(t *testing.T) {
+		calls := 0
+		var captured []*dynamodbclient.QueryInput
+		client := &fakeDynamoDBClient{
+			query: func(ctx context.Context, input *dynamodbclient.QueryInput, output any) (dynamodbclient.QueryOutput, error) {
+				calls++
+				captured = append(captured, input)
+				if calls == 1 {
+					return dynamodbclient.QueryOutput{
+						LastEvaluatedKey: map[string]any{
+							"PK": "USER#user-1",
+							"SK": "REVERSED_ENTRY#2026-11-20T01:41:00Z#orig-1",
+						},
+					}, nil
+				}
+				return dynamodbclient.QueryOutput{}, nil
+			},
+		}
+		repository := NewDynamoDBTransactionRepository(client, "table")
+
+		first, err := repository.ListReversedEntries(context.Background(), "user-1", port.ReversedEntryQuery{Limit: 40})
+		if err != nil {
+			t.Fatalf("got %v, want %v", err, nil)
+		}
+		if first.NextCursor == nil {
+			t.Fatal("got nil cursor, want non-nil")
+		}
+		decoded, err := port.DecodeCursor(*first.NextCursor)
+		if err != nil {
+			t.Fatalf("decode cursor: %v", err)
+		}
+		if decoded["SK"] != "REVERSED_ENTRY#2026-11-20T01:41:00Z#orig-1" {
+			t.Errorf("got decoded cursor %v", decoded)
+		}
+
+		_, err = repository.ListReversedEntries(context.Background(), "user-1", port.ReversedEntryQuery{
+			Limit:  40,
+			Cursor: first.NextCursor,
+		})
+		if err != nil {
+			t.Fatalf("got %v, want %v", err, nil)
+		}
+		if calls != 2 {
+			t.Fatalf("got %d calls, want %d", calls, 2)
+		}
+		if captured[0].ExclusiveStartKey != nil {
+			t.Errorf("first call start key %v, want nil", captured[0].ExclusiveStartKey)
+		}
+		startKey := captured[1].ExclusiveStartKey
+		if startKey["PK"] != "USER#user-1" || startKey["SK"] != "REVERSED_ENTRY#2026-11-20T01:41:00Z#orig-1" {
+			t.Errorf("got start key %v", startKey)
+		}
+	})
+
+	t.Run("invalid cursor", func(t *testing.T) {
+		calls := 0
+		client := &fakeDynamoDBClient{
+			query: func(ctx context.Context, input *dynamodbclient.QueryInput, output any) (dynamodbclient.QueryOutput, error) {
+				calls++
+				return dynamodbclient.QueryOutput{}, nil
+			},
+		}
+		repository := NewDynamoDBTransactionRepository(client, "table")
+		cursor := "not-base64"
+
+		_, err := repository.ListReversedEntries(context.Background(), "user-1", port.ReversedEntryQuery{
+			Limit:  40,
+			Cursor: &cursor,
+		})
+
+		if !errors.Is(err, port.ErrInvalidCursor) {
+			t.Errorf("got %v, want %v", err, port.ErrInvalidCursor)
+		}
+		if calls != 0 {
+			t.Errorf("got %d calls, want %d", calls, 0)
+		}
+	})
+
+	t.Run("query error wrapped", func(t *testing.T) {
+		boom := errors.New("boom")
+		client := &fakeDynamoDBClient{
+			query: func(ctx context.Context, input *dynamodbclient.QueryInput, output any) (dynamodbclient.QueryOutput, error) {
+				return dynamodbclient.QueryOutput{}, boom
+			},
+		}
+		repository := NewDynamoDBTransactionRepository(client, "table")
+
+		_, err := repository.ListReversedEntries(context.Background(), "user-1", port.ReversedEntryQuery{Limit: 40})
+
+		if !errors.Is(err, boom) {
+			t.Errorf("got %v, want %v", err, boom)
+		}
+	})
+}
+
 func TestDynamoDBTransactionRepository_FindIdempotencyResult(t *testing.T) {
 	createdAt := time.Date(2026, 11, 20, 1, 41, 2, 0, time.UTC)
 
@@ -1449,10 +1797,12 @@ func reversalTestPlan(t *testing.T) port.LedgerPlan {
 	return port.LedgerPlan{
 		UserID: "user-1",
 		Transaction: entity.Transaction{
-			ID:          "reversal-1",
-			Description: "Weekly groceries",
-			OccurredAt:  occurredAt,
-			CreatedAt:   createdAt,
+			ID:                    "reversal-1",
+			Description:           "Weekly groceries",
+			OccurredAt:            occurredAt,
+			CreatedAt:             createdAt,
+			ReversesTransactionID: "orig-id",
+			ReversesOccurredAt:    &originalOccurredAt,
 		},
 		Postings: []entity.Posting{
 			{ID: "rev-post-1", TransactionID: "reversal-1", AccountID: "cash-id", Amount: testDecimal(t, "1250")},
@@ -1469,6 +1819,21 @@ func reversalTestPlan(t *testing.T) port.LedgerPlan {
 			OriginalPostings: []entity.Posting{
 				{ID: "post-1", TransactionID: "orig-id", AccountID: "cash-id", Amount: testDecimal(t, "-1250")},
 				{ID: "post-2", TransactionID: "orig-id", AccountID: "groceries-id", Amount: testDecimal(t, "1250")},
+			},
+			ReversedEntry: entity.ReversedEntry{
+				OriginalID:                  "orig-id",
+				OriginalOccurredAt:          originalOccurredAt,
+				ReversalID:                  "reversal-1",
+				ReversalOccurredAt:          occurredAt,
+				Description:                 "Weekly groceries",
+				OriginalDisplayAmount:       testDecimal(t, "-1250"),
+				OriginalDisplayAccountID:    "cash-id",
+				OriginalDisplayKind:         entity.DisplayKindExpense,
+				OriginalDisplayAccountCount: 2,
+				ReversalDisplayAmount:       testDecimal(t, "1250"),
+				ReversalDisplayAccountID:    "cash-id",
+				ReversalKind:                entity.ReversalKind,
+				ReversalDisplayAccountCount: 2,
 			},
 		},
 	}
@@ -1495,8 +1860,8 @@ func TestDynamoDBUnitOfWork_CommitReversal(t *testing.T) {
 		if calls != 1 {
 			t.Fatalf("got %d transact calls, want %d", calls, 1)
 		}
-		if len(captured.TransactItems) != 9 {
-			t.Fatalf("got %d transact items, want %d", len(captured.TransactItems), 9)
+		if len(captured.TransactItems) != 10 {
+			t.Fatalf("got %d transact items, want %d", len(captured.TransactItems), 10)
 		}
 
 		puts, updates, deletes := 0, 0, 0
@@ -1511,8 +1876,8 @@ func TestDynamoDBUnitOfWork_CommitReversal(t *testing.T) {
 				deletes++
 			}
 		}
-		if puts != 3 || updates != 3 || deletes != 3 {
-			t.Errorf("got puts %d updates %d deletes %d, want 3 3 3", puts, updates, deletes)
+		if puts != 4 || updates != 3 || deletes != 3 {
+			t.Errorf("got puts %d updates %d deletes %d, want 4 3 3", puts, updates, deletes)
 		}
 
 		headerPut := captured.TransactItems[0].Put
@@ -1523,12 +1888,14 @@ func TestDynamoDBUnitOfWork_CommitReversal(t *testing.T) {
 			t.Errorf("got condition %v, want attribute_not_exists(PK)", headerPut.ConditionExpression)
 		}
 		assertItem(t, headerPut.Item, map[string]any{
-			"PK":          "USER#user-1",
-			"SK":          "TRANSACTION#2026-12-02T10:15:00Z#reversal-1",
-			"id":          "reversal-1",
-			"description": "Weekly groceries",
-			"occurred_at": "2026-12-02T10:15:00Z",
-			"created_at":  "2026-12-02T10:15:02Z",
+			"PK":                      "USER#user-1",
+			"SK":                      "TRANSACTION#2026-12-02T10:15:00Z#reversal-1",
+			"id":                      "reversal-1",
+			"description":             "Weekly groceries",
+			"occurred_at":             "2026-12-02T10:15:00Z",
+			"created_at":              "2026-12-02T10:15:02Z",
+			"reverses_transaction_id": "orig-id",
+			"reverses_occurred_at":    "2026-11-20T01:41:00Z",
 		})
 
 		for index, posting := range plan.Postings {
@@ -1590,7 +1957,7 @@ func TestDynamoDBUnitOfWork_CommitReversal(t *testing.T) {
 		if originalUpdate.Key["PK"] != "USER#user-1" || originalUpdate.Key["SK"] != "TRANSACTION#2026-11-20T01:41:00Z#orig-id" {
 			t.Errorf("got original key %v", originalUpdate.Key)
 		}
-		if originalUpdate.UpdateExpression != "SET reversed_at = :reversed_at, reversed_by_transaction_id = :reversed_by_transaction_id" {
+		if originalUpdate.UpdateExpression != "SET reversed_at = :reversed_at, reversed_by_transaction_id = :reversed_by_transaction_id, reversed_by_occurred_at = :reversed_by_occurred_at" {
 			t.Errorf("got update expression %v", originalUpdate.UpdateExpression)
 		}
 		if originalUpdate.ConditionExpression == nil || *originalUpdate.ConditionExpression != "attribute_not_exists(reversed_at)" {
@@ -1601,6 +1968,9 @@ func TestDynamoDBUnitOfWork_CommitReversal(t *testing.T) {
 		}
 		if originalUpdate.ExpressionAttributeValues[":reversed_by_transaction_id"] != "reversal-1" {
 			t.Errorf("got reversed_by_transaction_id %v", originalUpdate.ExpressionAttributeValues[":reversed_by_transaction_id"])
+		}
+		if originalUpdate.ExpressionAttributeValues[":reversed_by_occurred_at"] != "2026-12-02T10:15:00Z" {
+			t.Errorf("got reversed_by_occurred_at %v", originalUpdate.ExpressionAttributeValues[":reversed_by_occurred_at"])
 		}
 
 		summaryDelete := captured.TransactItems[6].Delete
@@ -1626,6 +1996,115 @@ func TestDynamoDBUnitOfWork_CommitReversal(t *testing.T) {
 			if deleteItem.Key["PK"] != "USER#user-1" || deleteItem.Key["SK"] != wantSK {
 				t.Errorf("entry %d: got key %v, want SK %v", index, deleteItem.Key, wantSK)
 			}
+		}
+
+		reversedPut := captured.TransactItems[9].Put
+		if reversedPut == nil {
+			t.Fatal("got nil paired reversed entry put, want non-nil")
+		}
+		if reversedPut.ConditionExpression != nil {
+			t.Errorf("got paired reversed entry condition %v, want nil", reversedPut.ConditionExpression)
+		}
+		assertItem(t, reversedPut.Item, map[string]any{
+			"PK":                             "USER#user-1",
+			"SK":                             "REVERSED_ENTRY#2026-11-20T01:41:00Z#orig-id",
+			"original_id":                    "orig-id",
+			"original_occurred_at":           "2026-11-20T01:41:00Z",
+			"reversal_id":                    "reversal-1",
+			"reversal_occurred_at":           "2026-12-02T10:15:00Z",
+			"description":                    "Weekly groceries",
+			"original_display_amount":        "-1250",
+			"original_display_account_id":    "cash-id",
+			"original_display_kind":          "expense",
+			"original_display_account_count": 2,
+			"reversal_display_amount":        "1250",
+			"reversal_display_account_id":    "cash-id",
+			"reversal_kind":                  "reversal",
+			"reversal_display_account_count": 2,
+		})
+	})
+
+	t.Run("keeps 32-leg reversal with paired projection within transaction item limit", func(t *testing.T) {
+		originalOccurredAt := time.Date(2026, 11, 20, 1, 41, 0, 0, time.UTC)
+		occurredAt := time.Date(2026, 12, 2, 10, 15, 0, 0, time.UTC)
+		createdAt := occurredAt.Add(2 * time.Second)
+		plan := port.LedgerPlan{
+			UserID: "user-1",
+			Transaction: entity.Transaction{
+				ID:          "reversal-max",
+				Description: "Maximum split",
+				OccurredAt:  occurredAt,
+				CreatedAt:   createdAt,
+			},
+			Reversal: &port.ReversalPlan{
+				OriginalID:         "orig-max",
+				OriginalOccurredAt: originalOccurredAt,
+				ReversedAt:         createdAt,
+				ReversedEntry: entity.ReversedEntry{
+					OriginalID:                  "orig-max",
+					OriginalOccurredAt:          originalOccurredAt,
+					ReversalID:                  "reversal-max",
+					ReversalOccurredAt:          occurredAt,
+					Description:                 "Maximum split",
+					OriginalDisplayAmount:       testDecimal(t, "-16"),
+					OriginalDisplayAccountID:    "account-00",
+					OriginalDisplayKind:         entity.DisplayKindSplit,
+					OriginalDisplayAccountCount: entity.MaxPostings,
+					ReversalDisplayAmount:       testDecimal(t, "16"),
+					ReversalDisplayAccountID:    "account-00",
+					ReversalKind:                entity.ReversalKind,
+					ReversalDisplayAccountCount: entity.MaxPostings,
+				},
+			},
+		}
+		for index := 0; index < entity.MaxPostings; index++ {
+			accountID := fmt.Sprintf("account-%02d", index)
+			amount := "1"
+			if index >= entity.MaxPostings/2 {
+				amount = "-1"
+			}
+			postingID := fmt.Sprintf("rev-post-%02d", index)
+			plan.Postings = append(plan.Postings, entity.Posting{
+				ID:            postingID,
+				TransactionID: "reversal-max",
+				AccountID:     accountID,
+				Amount:        testDecimal(t, amount),
+			})
+			plan.BalanceDeltas = append(plan.BalanceDeltas, port.BalanceDelta{
+				AccountID: accountID,
+				Amount:    testDecimal(t, amount),
+			})
+			plan.Reversal.OriginalPostings = append(plan.Reversal.OriginalPostings, entity.Posting{
+				ID:            fmt.Sprintf("post-%02d", index),
+				TransactionID: "orig-max",
+				AccountID:     accountID,
+				Amount:        testDecimal(t, "1"),
+			})
+		}
+		var captured *dynamodbclient.TransactWriteItemsInput
+		client := &fakeDynamoDBClient{
+			transactWriteItems: func(ctx context.Context, input *dynamodbclient.TransactWriteItemsInput) error {
+				captured = input
+				return nil
+			},
+		}
+		unitOfWork := NewDynamoDBUnitOfWork(client, "table")
+
+		if err := unitOfWork.Commit(context.Background(), plan); err != nil {
+			t.Fatalf("got %v, want %v", err, nil)
+		}
+		if len(captured.TransactItems) != 100 {
+			t.Errorf("got %d transact items, want %d", len(captured.TransactItems), 100)
+		}
+		if len(captured.TransactItems) > 100 {
+			t.Errorf("got %d transact items, want at most 100", len(captured.TransactItems))
+		}
+		lastPut := captured.TransactItems[len(captured.TransactItems)-1].Put
+		if lastPut == nil {
+			t.Fatal("got nil paired reversed entry put, want non-nil")
+		}
+		if lastPut.Item["SK"] != "REVERSED_ENTRY#2026-11-20T01:41:00Z#orig-max" {
+			t.Errorf("got paired SK %v", lastPut.Item["SK"])
 		}
 	})
 

@@ -57,6 +57,24 @@ func (r *RetryTransactionRepository) FindOne(
 	return result, nil
 }
 
+func (r *RetryTransactionRepository) FindSummary(
+	ctx context.Context,
+	userID string,
+	id string,
+	occurredAt time.Time,
+) (entity.TransactionSummary, error) {
+	var result entity.TransactionSummary
+	err := run(ctx, r.maxAttempts, r.delay, r.maxDelay, func() error {
+		var err error
+		result, err = r.inner.FindSummary(ctx, userID, id, occurredAt)
+		return err
+	})
+	if err != nil {
+		return entity.TransactionSummary{}, err
+	}
+	return result, nil
+}
+
 func (r *RetryTransactionRepository) ListSummaries(
 	ctx context.Context,
 	userID string,
@@ -88,6 +106,23 @@ func (r *RetryTransactionRepository) ListStatementEntries(
 	})
 	if err != nil {
 		return port.StatementEntryPage{}, err
+	}
+	return result, nil
+}
+
+func (r *RetryTransactionRepository) ListReversedEntries(
+	ctx context.Context,
+	userID string,
+	page port.ReversedEntryQuery,
+) (port.ReversedEntryPage, error) {
+	var result port.ReversedEntryPage
+	err := run(ctx, r.maxAttempts, r.delay, r.maxDelay, func() error {
+		var err error
+		result, err = r.inner.ListReversedEntries(ctx, userID, page)
+		return err
+	})
+	if err != nil {
+		return port.ReversedEntryPage{}, err
 	}
 	return result, nil
 }

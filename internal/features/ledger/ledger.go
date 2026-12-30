@@ -15,6 +15,8 @@ type Posting = entity.Posting
 type Balance = entity.Balance
 type TransactionSummary = entity.TransactionSummary
 type AccountStatementEntry = entity.AccountStatementEntry
+type ReversedEntry = entity.ReversedEntry
+type ReversedRow = entity.ReversedRow
 type DisplayKind = entity.DisplayKind
 
 const (
@@ -33,6 +35,8 @@ type TransactionSummaryQuery = port.TransactionSummaryQuery
 type TransactionSummaryPage = port.TransactionSummaryPage
 type StatementEntryQuery = port.StatementEntryQuery
 type StatementEntryPage = port.StatementEntryPage
+type ReversedEntryQuery = port.ReversedEntryQuery
+type ReversedEntryPage = port.ReversedEntryPage
 
 var (
 	ErrTransactionNotFound        = port.ErrTransactionNotFound
@@ -111,6 +115,17 @@ type (
 
 func NewListActivity(transactionRepository TransactionRepository) usecase.UseCase[ListActivityRequest, ListActivityResponse] {
 	return ledgerusecase.NewListActivity(transactionRepository)
+}
+
+type (
+	ListReversedEntriesRequest  = ledgerusecase.ListReversedEntriesRequest
+	ListReversedEntriesResponse = ledgerusecase.ListReversedEntriesResponse
+)
+
+func NewListReversedEntries(
+	transactionRepository TransactionRepository,
+) usecase.UseCase[ListReversedEntriesRequest, ListReversedEntriesResponse] {
+	return ledgerusecase.NewListReversedEntries(transactionRepository)
 }
 
 type (

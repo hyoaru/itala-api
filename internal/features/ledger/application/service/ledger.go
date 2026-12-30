@@ -189,6 +189,10 @@ func (l *Ledger) Reverse(ctx context.Context, input ReverseInput) (ReverseResult
 		return ReverseResult{}, port.ErrTransactionAlreadyReversed
 	}
 
+	if detail.Transaction.ID != "" {
+		originalID = detail.Transaction.ID
+	}
+
 	reversalPostings := make([]PostingInput, 0, len(detail.Postings))
 	for _, posting := range detail.Postings {
 		reversalPostings = append(reversalPostings, PostingInput{
@@ -196,13 +200,29 @@ func (l *Ledger) Reverse(ctx context.Context, input ReverseInput) (ReverseResult
 			Amount:    posting.Amount.Negate(),
 		})
 	}
-	if _, err := l.loadAccounts(ctx, input.UserID, reversalPostings); err != nil {
+	accounts, err := l.loadAccounts(ctx, input.UserID, reversalPostings)
+	if err != nil {
 		return ReverseResult{}, err
 	}
 
+	originalSummary, err := l.transactionRepository.FindSummary(ctx, input.UserID, originalID, originalOccurredAt)
+	if err != nil {
+		return ReverseResult{}, err
+	}
+	reversalDisplay := computeDisplay(reversalPostings, accounts)
+
 	now := time.Now().UTC()
 	reversalID := uuid.Must(uuid.NewV7()).String()
-	plan := buildReversalPlan(input.UserID, originalID, detail, reversalID, occurredAt, now)
+	plan := buildReversalPlan(
+		input.UserID,
+		originalID,
+		detail,
+		originalSummary,
+		reversalDisplay,
+		reversalID,
+		occurredAt,
+		now,
+	)
 
 	if err := l.unitOfWork.Commit(ctx, plan); err != nil {
 		if errors.Is(err, port.ErrConditionFailed) {
@@ -519,6 +539,8 @@ func buildReversalPlan(
 	userID string,
 	originalID string,
 	original port.TransactionDetail,
+	originalSummary entity.TransactionSummary,
+	reversalDisplay displayResult,
 	reversalID string,
 	occurredAt time.Time,
 	createdAt time.Time,
@@ -559,22 +581,41 @@ func buildReversalPlan(
 	if original.Transaction.ID != "" {
 		originalID = original.Transaction.ID
 	}
+	originalOccurredAt := original.Transaction.OccurredAt.UTC()
+	reversalOccurredAt := occurredAt.UTC()
 
 	return port.LedgerPlan{
 		UserID: userID,
 		Transaction: entity.Transaction{
-			ID:          reversalID,
-			Description: original.Transaction.Description,
-			OccurredAt:  occurredAt.UTC(),
-			CreatedAt:   createdAt,
+			ID:                    reversalID,
+			Description:           original.Transaction.Description,
+			OccurredAt:            reversalOccurredAt,
+			CreatedAt:             createdAt,
+			ReversesTransactionID: originalID,
+			ReversesOccurredAt:    &originalOccurredAt,
 		},
 		Postings:      postings,
 		BalanceDeltas: balanceDeltas,
 		Reversal: &port.ReversalPlan{
 			OriginalID:         originalID,
-			OriginalOccurredAt: original.Transaction.OccurredAt.UTC(),
+			OriginalOccurredAt: originalOccurredAt,
 			ReversedAt:         createdAt,
 			OriginalPostings:   append([]entity.Posting(nil), original.Postings...),
+			ReversedEntry: entity.ReversedEntry{
+				OriginalID:                  originalID,
+				OriginalOccurredAt:          originalOccurredAt,
+				ReversalID:                  reversalID,
+				ReversalOccurredAt:          reversalOccurredAt,
+				Description:                 original.Transaction.Description,
+				OriginalDisplayAmount:       originalSummary.DisplayAmount,
+				OriginalDisplayAccountID:    originalSummary.DisplayAccountID,
+				OriginalDisplayKind:         originalSummary.DisplayKind,
+				OriginalDisplayAccountCount: originalSummary.DisplayAccountCount,
+				ReversalDisplayAmount:       reversalDisplay.amount,
+				ReversalDisplayAccountID:    reversalDisplay.accountID,
+				ReversalKind:                entity.ReversalKind,
+				ReversalDisplayAccountCount: reversalDisplay.accountCount,
+			},
 		},
 	}
 }

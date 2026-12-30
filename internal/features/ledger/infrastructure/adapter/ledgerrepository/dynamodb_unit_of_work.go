@@ -153,17 +153,19 @@ func (u *DynamoDBUnitOfWork) commitReversal(ctx context.Context, plan port.Ledge
 	createdAt := plan.Transaction.CreatedAt.UTC().Format(time.RFC3339Nano)
 	originalOccurredAt := entity.FormatOccurredAt(plan.Reversal.OriginalOccurredAt)
 
-	items := make([]dynamodbclient.TransactWriteItem, 0, len(plan.Postings)+len(plan.BalanceDeltas)+len(plan.Reversal.OriginalPostings)+3)
+	items := make([]dynamodbclient.TransactWriteItem, 0, len(plan.Postings)+len(plan.BalanceDeltas)+len(plan.Reversal.OriginalPostings)+4)
 	items = append(items, dynamodbclient.TransactWriteItem{
 		Put: &dynamodbclient.TransactPut{
 			TableName: u.tableName,
 			Item: map[string]any{
-				"PK":          userPK,
-				"SK":          fmt.Sprintf("TRANSACTION#%s#%s", occurredAt, plan.Transaction.ID),
-				"id":          plan.Transaction.ID,
-				"description": plan.Transaction.Description,
-				"occurred_at": occurredAt,
-				"created_at":  createdAt,
+				"PK":                      userPK,
+				"SK":                      fmt.Sprintf("TRANSACTION#%s#%s", occurredAt, plan.Transaction.ID),
+				"id":                      plan.Transaction.ID,
+				"description":             plan.Transaction.Description,
+				"occurred_at":             occurredAt,
+				"created_at":              createdAt,
+				"reverses_transaction_id": plan.Reversal.OriginalID,
+				"reverses_occurred_at":    originalOccurredAt,
 			},
 			ConditionExpression: aws.String("attribute_not_exists(PK)"),
 		},
@@ -207,10 +209,11 @@ func (u *DynamoDBUnitOfWork) commitReversal(ctx context.Context, plan port.Ledge
 		Update: &dynamodbclient.TransactUpdate{
 			TableName:        u.tableName,
 			Key:              map[string]any{"PK": userPK, "SK": fmt.Sprintf("TRANSACTION#%s#%s", originalOccurredAt, plan.Reversal.OriginalID)},
-			UpdateExpression: "SET reversed_at = :reversed_at, reversed_by_transaction_id = :reversed_by_transaction_id",
+			UpdateExpression: "SET reversed_at = :reversed_at, reversed_by_transaction_id = :reversed_by_transaction_id, reversed_by_occurred_at = :reversed_by_occurred_at",
 			ExpressionAttributeValues: map[string]any{
 				":reversed_at":                plan.Reversal.ReversedAt.UTC().Format(time.RFC3339Nano),
 				":reversed_by_transaction_id": plan.Transaction.ID,
+				":reversed_by_occurred_at":    occurredAt,
 			},
 			ConditionExpression: aws.String("attribute_not_exists(reversed_at)"),
 		},
@@ -237,6 +240,30 @@ func (u *DynamoDBUnitOfWork) commitReversal(ctx context.Context, plan port.Ledge
 			},
 		})
 	}
+
+	reversedEntry := plan.Reversal.ReversedEntry
+	items = append(items, dynamodbclient.TransactWriteItem{
+		Put: &dynamodbclient.TransactPut{
+			TableName: u.tableName,
+			Item: map[string]any{
+				"PK":                             userPK,
+				"SK":                             fmt.Sprintf("REVERSED_ENTRY#%s#%s", originalOccurredAt, reversedEntry.OriginalID),
+				"original_id":                    reversedEntry.OriginalID,
+				"original_occurred_at":           entity.FormatOccurredAt(reversedEntry.OriginalOccurredAt),
+				"reversal_id":                    reversedEntry.ReversalID,
+				"reversal_occurred_at":           entity.FormatOccurredAt(reversedEntry.ReversalOccurredAt),
+				"description":                    reversedEntry.Description,
+				"original_display_amount":        dynamodbclient.Decimal(reversedEntry.OriginalDisplayAmount),
+				"original_display_account_id":    reversedEntry.OriginalDisplayAccountID,
+				"original_display_kind":          string(reversedEntry.OriginalDisplayKind),
+				"original_display_account_count": reversedEntry.OriginalDisplayAccountCount,
+				"reversal_display_amount":        dynamodbclient.Decimal(reversedEntry.ReversalDisplayAmount),
+				"reversal_display_account_id":    reversedEntry.ReversalDisplayAccountID,
+				"reversal_kind":                  reversedEntry.ReversalKind,
+				"reversal_display_account_count": reversedEntry.ReversalDisplayAccountCount,
+			},
+		},
+	})
 
 	return u.commitItems(ctx, items)
 }

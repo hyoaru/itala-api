@@ -35,6 +35,7 @@ func New() *App {
 		ReverseTransaction:  ledger.NewReverseTransaction(ledgerTransactionRepository, ledgerUnitOfWork, accountRepository),
 		GetTransaction:      ledger.NewGetTransaction(ledgerTransactionRepository),
 		ListActivity:        ledger.NewListActivity(ledgerTransactionRepository),
+		ListReversedEntries: ledger.NewListReversedEntries(ledgerTransactionRepository),
 		GetAccountStatement: ledger.NewGetAccountStatement(ledgerTransactionRepository, accountRepository),
 		GetDashboard:        ledger.NewGetDashboard(accountRepository, ledgerBalanceRepository),
 	}

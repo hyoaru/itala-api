@@ -27,6 +27,9 @@ type detailResponse struct {
 	CreatedAt               time.Time               `json:"created_at"`
 	ReversedAt              *time.Time              `json:"reversed_at,omitempty"`
 	ReversedByTransactionID string                  `json:"reversed_by_transaction_id,omitempty"`
+	ReversedByOccurredAt    *time.Time              `json:"reversed_by_occurred_at,omitempty"`
+	ReversesTransactionID   string                  `json:"reverses_transaction_id,omitempty"`
+	ReversesOccurredAt      *time.Time              `json:"reverses_occurred_at,omitempty"`
 	Postings                []detailPostingResponse `json:"postings"`
 }
 
@@ -65,6 +68,9 @@ func (h *LedgerHandler) Detail(w http.ResponseWriter, r *http.Request) {
 		CreatedAt:               result.Transaction.CreatedAt,
 		ReversedAt:              result.Transaction.ReversedAt,
 		ReversedByTransactionID: result.Transaction.ReversedByTransactionID,
+		ReversedByOccurredAt:    result.Transaction.ReversedByOccurredAt,
+		ReversesTransactionID:   result.Transaction.ReversesTransactionID,
+		ReversesOccurredAt:      result.Transaction.ReversesOccurredAt,
 		Postings:                postings,
 	})
 }

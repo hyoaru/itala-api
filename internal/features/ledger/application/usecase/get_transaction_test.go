@@ -56,6 +56,62 @@ func TestGetTransaction_Execute(t *testing.T) {
 		}
 	})
 
+	t.Run("returns reversal back-links for original and reversal detail", func(t *testing.T) {
+		reversedAt := time.Date(2026, 11, 22, 2, 15, 0, 0, time.UTC)
+		reversalOccurredAt := time.Date(2026, 11, 22, 2, 15, 0, 0, time.UTC)
+		originalOccurredAt := time.Date(2026, 11, 20, 1, 41, 0, 0, time.UTC)
+
+		repository := newFakeTransactionRepository()
+		repository.detail = port.TransactionDetail{
+			Transaction: entity.Transaction{
+				ID:                      "orig-id",
+				Description:             "Weekly groceries",
+				OccurredAt:              occurredAt,
+				CreatedAt:               createdAt,
+				ReversedAt:              &reversedAt,
+				ReversedByTransactionID: "rev-id",
+				ReversedByOccurredAt:    &reversalOccurredAt,
+			},
+		}
+		original, err := NewGetTransaction(repository).Execute(context.Background(), GetTransactionRequest{
+			UserID:     "user-1",
+			ID:         "orig-id",
+			OccurredAt: "2026-11-20T09:41:00+08:00",
+		})
+		if err != nil {
+			t.Fatalf("original: got %v, want %v", err, nil)
+		}
+		if original.Transaction.ReversedByTransactionID != "rev-id" ||
+			original.Transaction.ReversedByOccurredAt == nil ||
+			!original.Transaction.ReversedByOccurredAt.Equal(reversalOccurredAt) {
+			t.Errorf("got original links %+v", original.Transaction)
+		}
+
+		repository.detail = port.TransactionDetail{
+			Transaction: entity.Transaction{
+				ID:                    "rev-id",
+				Description:           "Weekly groceries",
+				OccurredAt:            reversalOccurredAt,
+				CreatedAt:             createdAt,
+				ReversesTransactionID: "orig-id",
+				ReversesOccurredAt:    &originalOccurredAt,
+			},
+		}
+		reversal, err := NewGetTransaction(repository).Execute(context.Background(), GetTransactionRequest{
+			UserID:     "user-1",
+			ID:         "rev-id",
+			OccurredAt: "2026-11-22T10:15:00+08:00",
+		})
+		if err != nil {
+			t.Fatalf("reversal: got %v, want %v", err, nil)
+		}
+		if reversal.Transaction.ReversesTransactionID != "orig-id" ||
+			reversal.Transaction.ReversesOccurredAt == nil ||
+			!reversal.Transaction.ReversesOccurredAt.Equal(originalOccurredAt) {
+			t.Errorf("got reversal links %+v", reversal.Transaction)
+		}
+	})
+
 	t.Run("rejects invalid occurred_at", func(t *testing.T) {
 		for _, value := range []string{"", "2026-11-20", "2026-11-20T09:41:00", "nope"} {
 			repository := newFakeTransactionRepository()

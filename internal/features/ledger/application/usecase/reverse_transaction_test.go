@@ -16,12 +16,13 @@ import (
 )
 
 type reversalFixture struct {
-	accounts     *fakeAccountRepository
-	transactions *fakeTransactionRepository
-	unitOfWork   *fakeUnitOfWork
-	balances     map[string]valueobject.Decimal
-	summaries    map[string]struct{}
-	entries      map[string]struct{}
+	accounts        *fakeAccountRepository
+	transactions    *fakeTransactionRepository
+	unitOfWork      *fakeUnitOfWork
+	balances        map[string]valueobject.Decimal
+	summaries       map[string]entity.TransactionSummary
+	entries         map[string]entity.AccountStatementEntry
+	reversedEntries map[string]entity.ReversedEntry
 }
 
 func newReversalFixture(t *testing.T) *reversalFixture {
@@ -29,6 +30,10 @@ func newReversalFixture(t *testing.T) *reversalFixture {
 
 	originalOccurredAt := time.Date(2026, 11, 20, 1, 41, 0, 0, time.UTC)
 	originalCreatedAt := time.Date(2026, 11, 20, 1, 42, 0, 0, time.UTC)
+	originalPostings := []entity.Posting{
+		{ID: "post-1", TransactionID: "orig-id", AccountID: "cash-id", Amount: mustDecimal(t, "-1250.00")},
+		{ID: "post-2", TransactionID: "orig-id", AccountID: "groceries-id", Amount: mustDecimal(t, "1250.00")},
+	}
 
 	fixture := &reversalFixture{
 		accounts:     newFakeAccountRepository(),
@@ -38,13 +43,37 @@ func newReversalFixture(t *testing.T) *reversalFixture {
 			"cash-id":      mustDecimal(t, "-1250.00"),
 			"groceries-id": mustDecimal(t, "1250.00"),
 		},
-		summaries: map[string]struct{}{
-			"TRANSACTION_SUMMARY#2026-11-20T01:41:00Z#orig-id": {},
+		summaries: map[string]entity.TransactionSummary{
+			"TRANSACTION_SUMMARY#2026-11-20T01:41:00Z#orig-id": {
+				ID:                  "orig-id",
+				TransactionID:       "orig-id",
+				Description:         "Weekly groceries",
+				OccurredAt:          originalOccurredAt,
+				DisplayAmount:       mustDecimal(t, "-1250.00"),
+				DisplayAccountID:    "cash-id",
+				DisplayKind:         entity.DisplayKindExpense,
+				DisplayAccountCount: 2,
+			},
 		},
-		entries: map[string]struct{}{
-			"ACCOUNT_STATEMENT_ENTRY#cash-id#2026-11-20T01:41:00Z#post-1":      {},
-			"ACCOUNT_STATEMENT_ENTRY#groceries-id#2026-11-20T01:41:00Z#post-2": {},
+		entries: map[string]entity.AccountStatementEntry{
+			"ACCOUNT_STATEMENT_ENTRY#cash-id#2026-11-20T01:41:00Z#post-1": {
+				ID:                    "post-1",
+				TransactionID:         "orig-id",
+				AccountID:             "cash-id",
+				Amount:                mustDecimal(t, "-1250.00"),
+				Description:           "Weekly groceries",
+				TransactionOccurredAt: originalOccurredAt,
+			},
+			"ACCOUNT_STATEMENT_ENTRY#groceries-id#2026-11-20T01:41:00Z#post-2": {
+				ID:                    "post-2",
+				TransactionID:         "orig-id",
+				AccountID:             "groceries-id",
+				Amount:                mustDecimal(t, "1250.00"),
+				Description:           "Weekly groceries",
+				TransactionOccurredAt: originalOccurredAt,
+			},
 		},
+		reversedEntries: map[string]entity.ReversedEntry{},
 	}
 
 	fixture.transactions.detail = port.TransactionDetail{
@@ -54,13 +83,48 @@ func newReversalFixture(t *testing.T) *reversalFixture {
 			OccurredAt:  originalOccurredAt,
 			CreatedAt:   originalCreatedAt,
 		},
-		Postings: []entity.Posting{
-			{ID: "post-1", TransactionID: "orig-id", AccountID: "cash-id", Amount: mustDecimal(t, "-1250.00")},
-			{ID: "post-2", TransactionID: "orig-id", AccountID: "groceries-id", Amount: mustDecimal(t, "1250.00")},
-		},
+		Postings: originalPostings,
 	}
+	fixture.transactions.summary = fixture.summaries["TRANSACTION_SUMMARY#2026-11-20T01:41:00Z#orig-id"]
 	fixture.accounts.seed("user-1", account.Account{ID: "cash-id", Name: "Cash", Type: "asset"})
 	fixture.accounts.seed("user-1", account.Account{ID: "groceries-id", Name: "Groceries", Type: "expense"})
+
+	fixture.transactions.listSummaries = func(
+		ctx context.Context,
+		userID string,
+		page port.TransactionSummaryQuery,
+	) (port.TransactionSummaryPage, error) {
+		summaries := make([]entity.TransactionSummary, 0, len(fixture.summaries))
+		for _, summary := range fixture.summaries {
+			summaries = append(summaries, summary)
+		}
+		return port.TransactionSummaryPage{Summaries: summaries}, nil
+	}
+	fixture.transactions.listStatementEntries = func(
+		ctx context.Context,
+		userID string,
+		accountID string,
+		page port.StatementEntryQuery,
+	) (port.StatementEntryPage, error) {
+		entries := make([]entity.AccountStatementEntry, 0)
+		for _, entry := range fixture.entries {
+			if entry.AccountID == accountID {
+				entries = append(entries, entry)
+			}
+		}
+		return port.StatementEntryPage{Entries: entries}, nil
+	}
+	fixture.transactions.listReversedEntries = func(
+		ctx context.Context,
+		userID string,
+		page port.ReversedEntryQuery,
+	) (port.ReversedEntryPage, error) {
+		entries := make([]entity.ReversedEntry, 0, len(fixture.reversedEntries))
+		for _, entry := range fixture.reversedEntries {
+			entries = append(entries, entry)
+		}
+		return port.ReversedEntryPage{Entries: entries}, nil
+	}
 
 	fixture.unitOfWork.commitFn = func(ctx context.Context, plan port.LedgerPlan) error {
 		if plan.Reversal == nil {
@@ -76,14 +140,17 @@ func newReversalFixture(t *testing.T) *reversalFixture {
 		}
 
 		reversedAt := plan.Reversal.ReversedAt
+		reversedByOccurredAt := plan.Transaction.OccurredAt
 		fixture.transactions.detail.Transaction.ReversedAt = &reversedAt
 		fixture.transactions.detail.Transaction.ReversedByTransactionID = plan.Transaction.ID
+		fixture.transactions.detail.Transaction.ReversedByOccurredAt = &reversedByOccurredAt
 
 		originalOccurredAt := entity.FormatOccurredAt(plan.Reversal.OriginalOccurredAt)
 		delete(fixture.summaries, "TRANSACTION_SUMMARY#"+originalOccurredAt+"#"+plan.Reversal.OriginalID)
 		for _, posting := range plan.Reversal.OriginalPostings {
 			delete(fixture.entries, "ACCOUNT_STATEMENT_ENTRY#"+posting.AccountID+"#"+originalOccurredAt+"#"+posting.ID)
 		}
+		fixture.reversedEntries["REVERSED_ENTRY#"+originalOccurredAt+"#"+plan.Reversal.OriginalID] = plan.Reversal.ReversedEntry
 
 		return nil
 	}
@@ -149,6 +216,12 @@ func TestReverseTransaction_Execute(t *testing.T) {
 		if plan.Transaction.ReversedAt != nil || plan.Transaction.ReversedByTransactionID != "" {
 			t.Errorf("got reversal markers %+v, want none", plan.Transaction)
 		}
+		if plan.Transaction.ReversesTransactionID != "orig-id" {
+			t.Errorf("got reverses_transaction_id %v, want orig-id", plan.Transaction.ReversesTransactionID)
+		}
+		if plan.Transaction.ReversesOccurredAt == nil || !plan.Transaction.ReversesOccurredAt.Equal(wantOriginalOccurredAt) {
+			t.Errorf("got reverses_occurred_at %v, want %v", plan.Transaction.ReversesOccurredAt, wantOriginalOccurredAt)
+		}
 
 		if len(plan.Postings) != 2 {
 			t.Fatalf("got %d postings, want %d", len(plan.Postings), 2)
@@ -210,6 +283,31 @@ func TestReverseTransaction_Execute(t *testing.T) {
 			t.Errorf("got original postings %+v", plan.Reversal.OriginalPostings)
 		}
 
+		projection := plan.Reversal.ReversedEntry
+		if projection.OriginalID != "orig-id" || projection.ReversalID != got.ID {
+			t.Errorf("got projection ids %+v", projection)
+		}
+		if !projection.OriginalOccurredAt.Equal(wantOriginalOccurredAt) || !projection.ReversalOccurredAt.Equal(wantOccurredAt) {
+			t.Errorf("got projection occurred_at %+v", projection)
+		}
+		if projection.Description != "Weekly groceries" {
+			t.Errorf("got projection description %q", projection.Description)
+		}
+		if projection.OriginalDisplayAmount.String() != "-1250" || projection.OriginalDisplayAccountID != "cash-id" ||
+			projection.OriginalDisplayKind != entity.DisplayKindExpense || projection.OriginalDisplayAccountCount != 2 {
+			t.Errorf("got original projection display %+v", projection)
+		}
+		if projection.ReversalDisplayAmount.String() != "1250" || projection.ReversalDisplayAccountID != "cash-id" ||
+			projection.ReversalKind != entity.ReversalKind || projection.ReversalDisplayAccountCount != 2 {
+			t.Errorf("got reversal projection display %+v", projection)
+		}
+		if fixture.transactions.findSummaryCalls != 1 {
+			t.Errorf("got %d summary lookups, want %d", fixture.transactions.findSummaryCalls, 1)
+		}
+		if fixture.transactions.findSummaryID != "orig-id" || !fixture.transactions.findSummaryOccurredAt.Equal(wantOriginalOccurredAt) {
+			t.Errorf("got summary lookup %q %v", fixture.transactions.findSummaryID, fixture.transactions.findSummaryOccurredAt)
+		}
+
 		for accountID, balance := range fixture.balances {
 			if !balance.IsZero() {
 				t.Errorf("got %s balance %v, want %v", accountID, balance.String(), "0")
@@ -236,6 +334,9 @@ func TestReverseTransaction_Execute(t *testing.T) {
 		if detail.Transaction.ReversedByTransactionID != got.ID {
 			t.Errorf("got %v, want %v", detail.Transaction.ReversedByTransactionID, got.ID)
 		}
+		if detail.Transaction.ReversedByOccurredAt == nil || !detail.Transaction.ReversedByOccurredAt.Equal(wantOccurredAt) {
+			t.Errorf("got reversed_by_occurred_at %v, want %v", detail.Transaction.ReversedByOccurredAt, wantOccurredAt)
+		}
 		if len(detail.Postings) != 2 {
 			t.Errorf("got %d detail postings, want %d", len(detail.Postings), 2)
 		}
@@ -250,13 +351,33 @@ func TestReverseTransaction_Execute(t *testing.T) {
 			"groceries-id": mustDecimal(t, "600.00"),
 			"transport-id": mustDecimal(t, "250.00"),
 		}
-		fixture.summaries = map[string]struct{}{
-			"TRANSACTION_SUMMARY#2026-11-20T01:41:00Z#orig-id": {},
+		splitSummary := entity.TransactionSummary{
+			ID:                  "orig-id",
+			TransactionID:       "orig-id",
+			Description:         "Split shopping",
+			OccurredAt:          originalOccurredAt,
+			DisplayAmount:       mustDecimal(t, "-850.00"),
+			DisplayAccountID:    "cash-id",
+			DisplayKind:         entity.DisplayKindSplit,
+			DisplayAccountCount: 3,
 		}
-		fixture.entries = map[string]struct{}{
-			"ACCOUNT_STATEMENT_ENTRY#cash-id#2026-11-20T01:41:00Z#post-1":      {},
-			"ACCOUNT_STATEMENT_ENTRY#groceries-id#2026-11-20T01:41:00Z#post-2": {},
-			"ACCOUNT_STATEMENT_ENTRY#transport-id#2026-11-20T01:41:00Z#post-3": {},
+		fixture.summaries = map[string]entity.TransactionSummary{
+			"TRANSACTION_SUMMARY#2026-11-20T01:41:00Z#orig-id": splitSummary,
+		}
+		fixture.transactions.summary = splitSummary
+		fixture.entries = map[string]entity.AccountStatementEntry{
+			"ACCOUNT_STATEMENT_ENTRY#cash-id#2026-11-20T01:41:00Z#post-1": {
+				ID: "post-1", TransactionID: "orig-id", AccountID: "cash-id",
+				Amount: mustDecimal(t, "-850.00"), Description: "Split shopping", TransactionOccurredAt: originalOccurredAt,
+			},
+			"ACCOUNT_STATEMENT_ENTRY#groceries-id#2026-11-20T01:41:00Z#post-2": {
+				ID: "post-2", TransactionID: "orig-id", AccountID: "groceries-id",
+				Amount: mustDecimal(t, "600.00"), Description: "Split shopping", TransactionOccurredAt: originalOccurredAt,
+			},
+			"ACCOUNT_STATEMENT_ENTRY#transport-id#2026-11-20T01:41:00Z#post-3": {
+				ID: "post-3", TransactionID: "orig-id", AccountID: "transport-id",
+				Amount: mustDecimal(t, "250.00"), Description: "Split shopping", TransactionOccurredAt: originalOccurredAt,
+			},
 		}
 		fixture.transactions.detail = port.TransactionDetail{
 			Transaction: entity.Transaction{
@@ -320,9 +441,13 @@ func TestReverseTransaction_Execute(t *testing.T) {
 		if plan.Reversal == nil || len(plan.Reversal.OriginalPostings) != 3 {
 			t.Fatalf("got reversal plan %+v, want 3 original postings", plan.Reversal)
 		}
-		itemCount := len(plan.Postings) + len(plan.BalanceDeltas) + len(plan.Reversal.OriginalPostings) + 3
+		itemCount := len(plan.Postings) + len(plan.BalanceDeltas) + len(plan.Reversal.OriginalPostings) + 4
 		if itemCount > 100 {
 			t.Errorf("got %d transact items, want at most 100", itemCount)
+		}
+		if plan.Reversal.ReversedEntry.OriginalDisplayKind != entity.DisplayKindSplit ||
+			plan.Reversal.ReversedEntry.OriginalDisplayAmount.String() != "-850" {
+			t.Errorf("got split projection %+v", plan.Reversal.ReversedEntry)
 		}
 		for accountID, balance := range fixture.balances {
 			if !balance.IsZero() {
@@ -339,7 +464,21 @@ func TestReverseTransaction_Execute(t *testing.T) {
 		originalOccurredAt := time.Date(2026, 11, 20, 1, 41, 0, 0, time.UTC)
 		originalCreatedAt := time.Date(2026, 11, 20, 1, 42, 0, 0, time.UTC)
 		fixture.balances = make(map[string]valueobject.Decimal, entity.MaxPostings)
-		fixture.entries = make(map[string]struct{}, entity.MaxPostings)
+		fixture.entries = make(map[string]entity.AccountStatementEntry, entity.MaxPostings)
+		maxSummary := entity.TransactionSummary{
+			ID:                  "orig-id",
+			TransactionID:       "orig-id",
+			Description:         "Maximum split",
+			OccurredAt:          originalOccurredAt,
+			DisplayAmount:       mustDecimal(t, "-16"),
+			DisplayAccountID:    "account-00",
+			DisplayKind:         entity.DisplayKindSplit,
+			DisplayAccountCount: entity.MaxPostings,
+		}
+		fixture.summaries = map[string]entity.TransactionSummary{
+			"TRANSACTION_SUMMARY#2026-11-20T01:41:00Z#orig-id": maxSummary,
+		}
+		fixture.transactions.summary = maxSummary
 		postings := make([]entity.Posting, 0, entity.MaxPostings)
 		originalOccurredAtKey := entity.FormatOccurredAt(originalOccurredAt)
 		for index := 0; index < entity.MaxPostings; index++ {
@@ -359,7 +498,15 @@ func TestReverseTransaction_Execute(t *testing.T) {
 				AccountID:     accountID,
 				Amount:        mustDecimal(t, amount),
 			})
-			fixture.entries["ACCOUNT_STATEMENT_ENTRY#"+accountID+"#"+originalOccurredAtKey+"#"+postingID] = struct{}{}
+			fixture.entries["ACCOUNT_STATEMENT_ENTRY#"+accountID+"#"+originalOccurredAtKey+"#"+postingID] = entity.AccountStatementEntry{
+				ID:            postingID,
+				TransactionID: "orig-id",
+				AccountID:     accountID,
+				Amount:        mustDecimal(t, amount),
+				Description:   "Maximum split",
+
+				TransactionOccurredAt: originalOccurredAt,
+			}
 		}
 		fixture.transactions.detail = port.TransactionDetail{
 			Transaction: entity.Transaction{
@@ -379,9 +526,12 @@ func TestReverseTransaction_Execute(t *testing.T) {
 		if len(plan.Postings) != entity.MaxPostings || len(plan.BalanceDeltas) != entity.MaxPostings {
 			t.Fatalf("got %d postings and %d deltas, want %d each", len(plan.Postings), len(plan.BalanceDeltas), entity.MaxPostings)
 		}
-		itemCount := len(plan.Postings) + len(plan.BalanceDeltas) + len(plan.Reversal.OriginalPostings) + 3
-		if itemCount > 100 {
-			t.Errorf("got %d transact items, want at most 100", itemCount)
+		itemCount := len(plan.Postings) + len(plan.BalanceDeltas) + len(plan.Reversal.OriginalPostings) + 4
+		if itemCount != 100 {
+			t.Errorf("got %d transact items, want %d", itemCount, 100)
+		}
+		if plan.Reversal.ReversedEntry.OriginalID != "orig-id" || plan.Reversal.ReversedEntry.ReversalID != plan.Transaction.ID {
+			t.Errorf("got paired projection %+v", plan.Reversal.ReversedEntry)
 		}
 		if len(fixture.entries) != 0 {
 			t.Errorf("got %d entries, want empty", len(fixture.entries))
@@ -417,6 +567,108 @@ func TestReverseTransaction_Execute(t *testing.T) {
 		}
 		if len(fixture.summaries) != 0 || len(fixture.entries) != 0 {
 			t.Errorf("got summaries %v entries %v, want empty", fixture.summaries, fixture.entries)
+		}
+		if len(fixture.reversedEntries) != 1 {
+			t.Fatalf("got %d reversed entries, want %d", len(fixture.reversedEntries), 1)
+		}
+		entry := fixture.reversedEntries["REVERSED_ENTRY#2026-11-20T01:41:00Z#orig-id"]
+		if entry.ReversalID != first.ID {
+			t.Errorf("got projection reversal %v, want %v", entry.ReversalID, first.ID)
+		}
+	})
+
+	t.Run("lists paired rows and keeps both out of All, statements, balances and dashboard", func(t *testing.T) {
+		fixture := newReversalFixture(t)
+		reverse := NewReverseTransaction(fixture.transactions, fixture.unitOfWork, fixture.accounts)
+
+		first, err := reverse.Execute(context.Background(), standardReverseRequest())
+		if err != nil {
+			t.Fatalf("reverse: got %v, want %v", err, nil)
+		}
+
+		activity, err := NewListActivity(fixture.transactions).Execute(context.Background(), ListActivityRequest{
+			UserID: "user-1",
+			Limit:  40,
+		})
+		if err != nil {
+			t.Fatalf("activity: got %v, want %v", err, nil)
+		}
+		if len(activity.Summaries) != 0 {
+			t.Errorf("got %d activity summaries, want 0", len(activity.Summaries))
+		}
+
+		statement, err := NewGetAccountStatement(fixture.transactions, fixture.accounts).Execute(
+			context.Background(),
+			GetAccountStatementRequest{UserID: "user-1", AccountID: "cash-id", Limit: 40},
+		)
+		if err != nil {
+			t.Fatalf("statement: got %v, want %v", err, nil)
+		}
+		if len(statement.Entries) != 0 {
+			t.Errorf("got %d statement entries, want 0", len(statement.Entries))
+		}
+
+		balanceRepository := newFakeBalanceRepository()
+		for accountID, balance := range fixture.balances {
+			balanceRepository.seed(accountID, entity.Balance{AccountID: accountID, Balance: balance})
+		}
+		dashboard, err := NewGetDashboard(fixture.accounts, balanceRepository).Execute(
+			context.Background(),
+			GetDashboardRequest{UserID: "user-1"},
+		)
+		if err != nil {
+			t.Fatalf("dashboard: got %v, want %v", err, nil)
+		}
+		for _, item := range dashboard.Items {
+			if !item.Balance.IsZero() {
+				t.Errorf("got %s dashboard balance %v, want 0", item.ID, item.Balance.String())
+			}
+		}
+
+		reversed, err := NewListReversedEntries(fixture.transactions).Execute(context.Background(), ListReversedEntriesRequest{
+			UserID: "user-1",
+			Limit:  40,
+		})
+		if err != nil {
+			t.Fatalf("reversed list: got %v, want %v", err, nil)
+		}
+		if len(reversed.Rows) != 2 {
+			t.Fatalf("got %d reversed rows, want %d", len(reversed.Rows), 2)
+		}
+
+		original := reversed.Rows[0]
+		wantOriginalOccurredAt := time.Date(2026, 11, 20, 1, 41, 0, 0, time.UTC)
+		wantReversalOccurredAt := time.Date(2026, 12, 2, 10, 15, 0, 0, time.UTC)
+		if original.ID != "orig-id" || original.TransactionID != "orig-id" || original.RowType != entity.ReversedRowTypeOriginal {
+			t.Errorf("got original row %+v", original)
+		}
+		if original.OccurredAt.Equal(wantReversalOccurredAt) || !original.OccurredAt.Equal(wantOriginalOccurredAt) {
+			t.Errorf("got original occurred_at %v, want %v", original.OccurredAt, wantOriginalOccurredAt)
+		}
+		if original.DisplayAmount.String() != "-1250" || original.DisplayKind != entity.DisplayKindExpense ||
+			original.DisplayAccountID != "cash-id" || original.DisplayAccountCount != 2 {
+			t.Errorf("got original row display %+v", original)
+		}
+		if original.ReversedByTransactionID != first.ID || original.ReversedByOccurredAt == nil ||
+			!original.ReversedByOccurredAt.Equal(wantReversalOccurredAt) {
+			t.Errorf("got original row reversal link %+v", original)
+		}
+
+		reversal := reversed.Rows[1]
+		if reversal.ID != first.ID || reversal.TransactionID != first.ID ||
+			reversal.RowType != entity.ReversedRowTypeReversal {
+			t.Errorf("got reversal row %+v", reversal)
+		}
+		if !reversal.OccurredAt.Equal(wantReversalOccurredAt) {
+			t.Errorf("got reversal occurred_at %v, want %v", reversal.OccurredAt, wantReversalOccurredAt)
+		}
+		if reversal.DisplayAmount.String() != "1250" || reversal.DisplayKind != entity.DisplayKind(entity.ReversalKind) ||
+			reversal.DisplayAccountID != "cash-id" || reversal.DisplayAccountCount != 2 {
+			t.Errorf("got reversal row display %+v", reversal)
+		}
+		if reversal.ReversesTransactionID != "orig-id" || reversal.ReversesOccurredAt == nil ||
+			!reversal.ReversesOccurredAt.Equal(wantOriginalOccurredAt) {
+			t.Errorf("got reversal row original link %+v", reversal)
 		}
 	})
 
@@ -541,6 +793,21 @@ func TestReverseTransaction_Execute(t *testing.T) {
 	t.Run("rejects missing original transaction", func(t *testing.T) {
 		fixture := newReversalFixture(t)
 		fixture.transactions.findOneErr = port.ErrTransactionNotFound
+		useCase := NewReverseTransaction(fixture.transactions, fixture.unitOfWork, fixture.accounts)
+
+		_, err := useCase.Execute(context.Background(), standardReverseRequest())
+
+		if !errors.Is(err, port.ErrTransactionNotFound) {
+			t.Errorf("got %v, want %v", err, port.ErrTransactionNotFound)
+		}
+		if fixture.unitOfWork.commitCalls != 0 {
+			t.Errorf("got %d commit calls, want %d", fixture.unitOfWork.commitCalls, 0)
+		}
+	})
+
+	t.Run("propagates missing original summary without writing", func(t *testing.T) {
+		fixture := newReversalFixture(t)
+		fixture.transactions.findSummaryErr = port.ErrTransactionNotFound
 		useCase := NewReverseTransaction(fixture.transactions, fixture.unitOfWork, fixture.accounts)
 
 		_, err := useCase.Execute(context.Background(), standardReverseRequest())

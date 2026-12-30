@@ -1,0 +1,47 @@
+info:
+  name: List Reversed
+  type: http
+  seq: 3
+
+http:
+  method: GET
+  url: "{{BASE_URL}}/transactions/reversed"
+  headers:
+    - name: Authorization
+      value: Bearer {{ACCESS_TOKEN}}
+  params:
+    - name: limit
+      value: "40"
+      type: query
+      disabled: true
+    - name: cursor
+      value: eyJQSyI6IlVTRVIjOWYxYzJlN2EtM2I0ZC00YzhlLTlhMGItMWQyZTNmNGE1YjZjIiwiU0siOiJSRVZFUlNFRF9FTlRSWSMyMDI2LTExLTIwVDAxOjQxOjAwWiNvcmlnLTEifQ
+      type: query
+      disabled: true
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  Lists paired reversed entries from `REVERSED_ENTRY#<original_occurred_at>#<original_id>`
+  newest original first (`REVERSED_ENTRY#` descending, strong read). `limit` is 1..40
+  (default 40) and applies to paired entries; `cursor` is the base64 JSON `next_cursor`
+  returned by the previous page (last evaluated key).
+
+  Each paired entry expands into two rows, original first then reversal:
+  - Original row: `row_type = "original"`, `id`/`transaction_id` = original id,
+    `occurred_at` = original occurred_at, signed `display_amount`, `display_account_id`,
+    `display_kind` (`expense|income|transfer|split`), `display_account_count`,
+    `reversed_by_transaction_id` + `reversed_by_occurred_at` link to the reversal.
+  - Reversal row: `row_type = "reversal"`, `id`/`transaction_id` = reversal id,
+    `occurred_at` = reversal occurred_at, signed `display_amount` (`money-in` positive),
+    `display_account_id`, `display_kind = "reversal"`, `display_account_count`,
+    `reverses_transaction_id` + `reverses_occurred_at` link to the original.
+
+  Clients render meta labels from the link timestamps: original `Reversed <date>` using
+  `reversed_by_occurred_at`, reversal `Reversal of <date>` using `reverses_occurred_at`.
+  Both rows stay out of All activity, statements, dashboard and balances.

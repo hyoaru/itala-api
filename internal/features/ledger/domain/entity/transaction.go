@@ -9,4 +9,7 @@ type Transaction struct {
 	CreatedAt               time.Time
 	ReversedAt              *time.Time
 	ReversedByTransactionID string
+	ReversedByOccurredAt    *time.Time
+	ReversesTransactionID   string
+	ReversesOccurredAt      *time.Time
 }

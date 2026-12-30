@@ -32,6 +32,16 @@ type StatementEntryPage struct {
 	NextCursor *string
 }
 
+type ReversedEntryQuery struct {
+	Limit  int32
+	Cursor *string
+}
+
+type ReversedEntryPage struct {
+	Entries    []entity.ReversedEntry
+	NextCursor *string
+}
+
 type BalanceDelta struct {
 	AccountID string
 	Amount    valueobject.Decimal
@@ -42,6 +52,7 @@ type ReversalPlan struct {
 	OriginalOccurredAt time.Time
 	ReversedAt         time.Time
 	OriginalPostings   []entity.Posting
+	ReversedEntry      entity.ReversedEntry
 }
 
 type LedgerPlan struct {

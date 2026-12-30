@@ -70,6 +70,7 @@ func NewRouter(
 		r.Route("/transactions", func(r chi.Router) {
 			r.Post("/", ledgerHandler.Record)
 			r.Get("/", ledgerHandler.Activity)
+			r.Get("/reversed", ledgerHandler.Reversed)
 			r.Get("/{id}", ledgerHandler.Detail)
 			r.Post("/{id}/reversal", ledgerHandler.Reversal)
 		})

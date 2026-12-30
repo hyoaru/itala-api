@@ -48,6 +48,24 @@ func (r *LoggingTransactionRepository) FindOne(
 	return result, nil
 }
 
+func (r *LoggingTransactionRepository) FindSummary(
+	ctx context.Context,
+	userID string,
+	id string,
+	occurredAt time.Time,
+) (entity.TransactionSummary, error) {
+	logger.Debug("Finding transaction summary", "id", id)
+
+	result, err := r.inner.FindSummary(ctx, userID, id, occurredAt)
+	if err != nil {
+		logger.Warn("Failed to find transaction summary", "error", err)
+		return result, err
+	}
+
+	logger.Info("Transaction summary found", "id", id)
+	return result, nil
+}
+
 func (r *LoggingTransactionRepository) ListSummaries(
 	ctx context.Context,
 	userID string,
@@ -80,6 +98,23 @@ func (r *LoggingTransactionRepository) ListStatementEntries(
 	}
 
 	logger.Info("Account statement entries listed", "count", len(result.Entries))
+	return result, nil
+}
+
+func (r *LoggingTransactionRepository) ListReversedEntries(
+	ctx context.Context,
+	userID string,
+	page port.ReversedEntryQuery,
+) (port.ReversedEntryPage, error) {
+	logger.Debug("Listing reversed entries", "limit", page.Limit)
+
+	result, err := r.inner.ListReversedEntries(ctx, userID, page)
+	if err != nil {
+		logger.Warn("Failed to list reversed entries", "error", err)
+		return result, err
+	}
+
+	logger.Info("Reversed entries listed", "count", len(result.Entries))
 	return result, nil
 }
 

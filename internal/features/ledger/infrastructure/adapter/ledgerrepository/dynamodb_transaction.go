@@ -36,6 +36,9 @@ type ledgerItem struct {
 	Amount                  attributevalue.Number `dynamodbav:"amount"`
 	ReversedAt              *string               `dynamodbav:"reversed_at"`
 	ReversedByTransactionID *string               `dynamodbav:"reversed_by_transaction_id"`
+	ReversedByOccurredAt    *string               `dynamodbav:"reversed_by_occurred_at"`
+	ReversesTransactionID   *string               `dynamodbav:"reverses_transaction_id"`
+	ReversesOccurredAt      *string               `dynamodbav:"reverses_occurred_at"`
 }
 
 type idempotencyItem struct {
@@ -62,6 +65,22 @@ type statementEntryItem struct {
 	Amount                attributevalue.Number `dynamodbav:"amount"`
 	Description           string                `dynamodbav:"description"`
 	TransactionOccurredAt string                `dynamodbav:"transaction_occurred_at"`
+}
+
+type reversedEntryItem struct {
+	OriginalID                  string                `dynamodbav:"original_id"`
+	OriginalOccurredAt          string                `dynamodbav:"original_occurred_at"`
+	ReversalID                  string                `dynamodbav:"reversal_id"`
+	ReversalOccurredAt          string                `dynamodbav:"reversal_occurred_at"`
+	Description                 string                `dynamodbav:"description"`
+	OriginalDisplayAmount       attributevalue.Number `dynamodbav:"original_display_amount"`
+	OriginalDisplayAccountID    string                `dynamodbav:"original_display_account_id"`
+	OriginalDisplayKind         string                `dynamodbav:"original_display_kind"`
+	OriginalDisplayAccountCount int                   `dynamodbav:"original_display_account_count"`
+	ReversalDisplayAmount       attributevalue.Number `dynamodbav:"reversal_display_amount"`
+	ReversalDisplayAccountID    string                `dynamodbav:"reversal_display_account_id"`
+	ReversalKind                string                `dynamodbav:"reversal_kind"`
+	ReversalDisplayAccountCount int                   `dynamodbav:"reversal_display_account_count"`
 }
 
 func (i statementEntryItem) toDomain() (entity.AccountStatementEntry, error) {
@@ -108,6 +127,44 @@ func (i transactionSummaryItem) toDomain() (entity.TransactionSummary, error) {
 	}, nil
 }
 
+func (i reversedEntryItem) toDomain() (entity.ReversedEntry, error) {
+	originalOccurredAt, err := entity.ParseOccurredAt(i.OriginalOccurredAt)
+	if err != nil {
+		return entity.ReversedEntry{}, fmt.Errorf("parse reversed entry original_occurred_at: %w", err)
+	}
+
+	reversalOccurredAt, err := entity.ParseOccurredAt(i.ReversalOccurredAt)
+	if err != nil {
+		return entity.ReversedEntry{}, fmt.Errorf("parse reversed entry reversal_occurred_at: %w", err)
+	}
+
+	originalDisplayAmount, err := valueobject.NewDecimal(i.OriginalDisplayAmount.String())
+	if err != nil {
+		return entity.ReversedEntry{}, fmt.Errorf("parse reversed entry original_display_amount: %w", err)
+	}
+
+	reversalDisplayAmount, err := valueobject.NewDecimal(i.ReversalDisplayAmount.String())
+	if err != nil {
+		return entity.ReversedEntry{}, fmt.Errorf("parse reversed entry reversal_display_amount: %w", err)
+	}
+
+	return entity.ReversedEntry{
+		OriginalID:                  i.OriginalID,
+		OriginalOccurredAt:          originalOccurredAt,
+		ReversalID:                  i.ReversalID,
+		ReversalOccurredAt:          reversalOccurredAt,
+		Description:                 i.Description,
+		OriginalDisplayAmount:       originalDisplayAmount,
+		OriginalDisplayAccountID:    i.OriginalDisplayAccountID,
+		OriginalDisplayKind:         entity.DisplayKind(i.OriginalDisplayKind),
+		OriginalDisplayAccountCount: i.OriginalDisplayAccountCount,
+		ReversalDisplayAmount:       reversalDisplayAmount,
+		ReversalDisplayAccountID:    i.ReversalDisplayAccountID,
+		ReversalKind:                i.ReversalKind,
+		ReversalDisplayAccountCount: i.ReversalDisplayAccountCount,
+	}, nil
+}
+
 func (r *DynamoDBTransactionRepository) FindIdempotencyResult(ctx context.Context, keyHash string) (port.IdempotencyRecord, error) {
 	var item idempotencyItem
 	err := r.client.GetItem(ctx, &dynamodbclient.GetItemInput{
@@ -136,6 +193,36 @@ func (r *DynamoDBTransactionRepository) FindIdempotencyResult(ctx context.Contex
 		TransactionID: item.TransactionID,
 		CreatedAt:     createdAt,
 	}, nil
+}
+
+func (r *DynamoDBTransactionRepository) FindSummary(
+	ctx context.Context,
+	userID string,
+	id string,
+	occurredAt time.Time,
+) (entity.TransactionSummary, error) {
+	var item transactionSummaryItem
+	err := r.client.GetItem(ctx, &dynamodbclient.GetItemInput{
+		TableName: r.tableName,
+		Key: map[string]any{
+			"PK": fmt.Sprintf("USER#%s", userID),
+			"SK": fmt.Sprintf("TRANSACTION_SUMMARY#%s#%s", entity.FormatOccurredAt(occurredAt), id),
+		},
+		ConsistentRead: aws.Bool(true),
+	}, &item)
+	if err != nil {
+		if errors.Is(err, dynamodbclient.ErrItemNotFound) {
+			return entity.TransactionSummary{}, port.ErrTransactionNotFound
+		}
+		return entity.TransactionSummary{}, fmt.Errorf("find transaction summary: %w", err)
+	}
+
+	summary, err := item.toDomain()
+	if err != nil {
+		return entity.TransactionSummary{}, err
+	}
+
+	return summary, nil
 }
 
 func (r *DynamoDBTransactionRepository) FindOne(
@@ -188,6 +275,26 @@ func (r *DynamoDBTransactionRepository) FindOne(
 			if item.ReversedByTransactionID != nil {
 				reversedBy = *item.ReversedByTransactionID
 			}
+			var reversedByOccurredAt *time.Time
+			if item.ReversedByOccurredAt != nil {
+				parsed, err := entity.ParseOccurredAt(*item.ReversedByOccurredAt)
+				if err != nil {
+					return port.TransactionDetail{}, fmt.Errorf("parse reversed_by_occurred_at: %w", err)
+				}
+				reversedByOccurredAt = &parsed
+			}
+			reverses := ""
+			if item.ReversesTransactionID != nil {
+				reverses = *item.ReversesTransactionID
+			}
+			var reversesOccurredAt *time.Time
+			if item.ReversesOccurredAt != nil {
+				parsed, err := entity.ParseOccurredAt(*item.ReversesOccurredAt)
+				if err != nil {
+					return port.TransactionDetail{}, fmt.Errorf("parse reverses_occurred_at: %w", err)
+				}
+				reversesOccurredAt = &parsed
+			}
 			transaction = entity.Transaction{
 				ID:                      item.ID,
 				Description:             item.Description,
@@ -195,6 +302,9 @@ func (r *DynamoDBTransactionRepository) FindOne(
 				CreatedAt:               createdAtValue,
 				ReversedAt:              reversedAt,
 				ReversedByTransactionID: reversedBy,
+				ReversedByOccurredAt:    reversedByOccurredAt,
+				ReversesTransactionID:   reverses,
+				ReversesOccurredAt:      reversesOccurredAt,
 			}
 			found = true
 		case strings.HasPrefix(item.SK, prefix+"#POSTING#"):
@@ -321,4 +431,56 @@ func (r *DynamoDBTransactionRepository) ListStatementEntries(
 	}
 
 	return port.StatementEntryPage{Entries: entries, NextCursor: &nextCursor}, nil
+}
+
+func (r *DynamoDBTransactionRepository) ListReversedEntries(
+	ctx context.Context,
+	userID string,
+	page port.ReversedEntryQuery,
+) (port.ReversedEntryPage, error) {
+	var startKey map[string]any
+	if page.Cursor != nil {
+		decoded, err := port.DecodeCursor(*page.Cursor)
+		if err != nil {
+			return port.ReversedEntryPage{}, err
+		}
+		startKey = decoded
+	}
+
+	var items []reversedEntryItem
+	metadata, err := r.client.Query(ctx, &dynamodbclient.QueryInput{
+		TableName:              r.tableName,
+		ConsistentRead:         aws.Bool(true),
+		ScanIndexForward:       aws.Bool(false),
+		Limit:                  aws.Int32(page.Limit),
+		ExclusiveStartKey:      startKey,
+		KeyConditionExpression: aws.String("PK = :pk AND begins_with(SK, :sk)"),
+		ExpressionAttributeValues: map[string]any{
+			":pk": fmt.Sprintf("USER#%s", userID),
+			":sk": "REVERSED_ENTRY#",
+		},
+	}, &items)
+	if err != nil {
+		return port.ReversedEntryPage{}, fmt.Errorf("list reversed entries: %w", err)
+	}
+
+	entries := make([]entity.ReversedEntry, 0, len(items))
+	for _, item := range items {
+		entry, err := item.toDomain()
+		if err != nil {
+			return port.ReversedEntryPage{}, err
+		}
+		entries = append(entries, entry)
+	}
+
+	if metadata.LastEvaluatedKey == nil {
+		return port.ReversedEntryPage{Entries: entries}, nil
+	}
+
+	nextCursor, err := port.EncodeCursor(metadata.LastEvaluatedKey)
+	if err != nil {
+		return port.ReversedEntryPage{}, fmt.Errorf("encode next cursor: %w", err)
+	}
+
+	return port.ReversedEntryPage{Entries: entries, NextCursor: &nextCursor}, nil
 }

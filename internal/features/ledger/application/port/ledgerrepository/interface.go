@@ -10,8 +10,10 @@ import (
 type TransactionRepository interface {
 	FindIdempotencyResult(ctx context.Context, keyHash string) (IdempotencyRecord, error)
 	FindOne(ctx context.Context, userID string, id string, occurredAt time.Time) (TransactionDetail, error)
+	FindSummary(ctx context.Context, userID string, id string, occurredAt time.Time) (entity.TransactionSummary, error)
 	ListSummaries(ctx context.Context, userID string, page TransactionSummaryQuery) (TransactionSummaryPage, error)
 	ListStatementEntries(ctx context.Context, userID string, accountID string, page StatementEntryQuery) (StatementEntryPage, error)
+	ListReversedEntries(ctx context.Context, userID string, page ReversedEntryQuery) (ReversedEntryPage, error)
 }
 
 type BalanceRepository interface {

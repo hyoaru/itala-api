@@ -6,9 +6,9 @@ Manages accounts and double-entry ledger transactions with single-table DynamoDB
 
 ## Architecture
 
-The codebase follows clean architecture (hexagonal) with domain, application, and infrastructure layers. Two feature slices live under `internal/features/`: `account` owns accounts (domain entities, use cases, repository port, DynamoDB adapter) and `ledger` owns transactions, postings, balances, summaries, and statement entries. `identity` provides Cognito JWT validation. Decorator patterns provide cross-cutting concerns like logging and retry with exponential backoff.
+The codebase follows clean architecture (hexagonal) with domain, application, and infrastructure layers. Two feature slices live under `internal/features/`: `account` owns accounts (domain entities, use cases, repository port, DynamoDB adapter) and `ledger` owns transactions, postings, balances, summaries, statement entries, and the paired reversed-entry projection. `identity` provides Cognito JWT validation. Decorator patterns provide cross-cutting concerns like logging and retry with exponential backoff.
 
-A single DynamoDB table stores all entities using a composite key design (PK/SK), with no GSIs. Reads are strongly consistent and use the projection items written by the ledger unit of work.
+A single DynamoDB table stores all entities using a composite key design (PK/SK), with no GSIs. Reads are strongly consistent and use the projection items written by the ledger unit of work. Reversed transactions stay reachable through `GET /transactions/reversed` and two-way links on `GET /transactions/{id}?occurred_at=`, while remaining out of activity, statements, dashboard, and balances.
 
 Development follows trunk-based development with `master` as the single long-lived branch. All work is committed directly to `master` or merged via short-lived PRs. [Semantic-release](https://github.com/semantic-release/semantic-release) automates versioning based on conventional commits. Pushing to `master` deploys to staging; publishing a GitHub release promotes to production.
 

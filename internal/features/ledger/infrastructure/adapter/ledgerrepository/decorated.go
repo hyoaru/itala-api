@@ -31,6 +31,15 @@ func (r *DecoratedTransactionRepository) FindOne(
 	return r.inner.FindOne(ctx, userID, id, occurredAt)
 }
 
+func (r *DecoratedTransactionRepository) FindSummary(
+	ctx context.Context,
+	userID string,
+	id string,
+	occurredAt time.Time,
+) (entity.TransactionSummary, error) {
+	return r.inner.FindSummary(ctx, userID, id, occurredAt)
+}
+
 func (r *DecoratedTransactionRepository) ListSummaries(
 	ctx context.Context,
 	userID string,
@@ -46,6 +55,14 @@ func (r *DecoratedTransactionRepository) ListStatementEntries(
 	page port.StatementEntryQuery,
 ) (port.StatementEntryPage, error) {
 	return r.inner.ListStatementEntries(ctx, userID, accountID, page)
+}
+
+func (r *DecoratedTransactionRepository) ListReversedEntries(
+	ctx context.Context,
+	userID string,
+	page port.ReversedEntryQuery,
+) (port.ReversedEntryPage, error) {
+	return r.inner.ListReversedEntries(ctx, userID, page)
 }
 
 type DecoratedBalanceRepository struct {

@@ -86,6 +86,13 @@ type fakeTransactionRepository struct {
 	findOneID         string
 	findOneOccurredAt time.Time
 
+	summary               entity.TransactionSummary
+	findSummaryErr        error
+	findSummaryCalls      int
+	findSummaryUserID     string
+	findSummaryID         string
+	findSummaryOccurredAt time.Time
+
 	listSummaries       func(ctx context.Context, userID string, page port.TransactionSummaryQuery) (port.TransactionSummaryPage, error)
 	listSummariesPage   port.TransactionSummaryPage
 	listSummariesErr    error
@@ -100,6 +107,13 @@ type fakeTransactionRepository struct {
 	listStatementEntriesUserID    string
 	listStatementEntriesAccountID string
 	listStatementEntriesQuery     port.StatementEntryQuery
+
+	listReversedEntries       func(ctx context.Context, userID string, page port.ReversedEntryQuery) (port.ReversedEntryPage, error)
+	listReversedEntriesPage   port.ReversedEntryPage
+	listReversedEntriesErr    error
+	listReversedEntriesCalls  int
+	listReversedEntriesUserID string
+	listReversedEntriesQuery  port.ReversedEntryQuery
 }
 
 func newFakeTransactionRepository() *fakeTransactionRepository {
@@ -143,6 +157,23 @@ func (f *fakeTransactionRepository) FindOne(
 	return f.detail, nil
 }
 
+func (f *fakeTransactionRepository) FindSummary(
+	ctx context.Context,
+	userID string,
+	id string,
+	occurredAt time.Time,
+) (entity.TransactionSummary, error) {
+	f.findSummaryCalls++
+	f.findSummaryUserID = userID
+	f.findSummaryID = id
+	f.findSummaryOccurredAt = occurredAt
+	if f.findSummaryErr != nil {
+		return entity.TransactionSummary{}, f.findSummaryErr
+	}
+
+	return f.summary, nil
+}
+
 func (f *fakeTransactionRepository) ListSummaries(
 	ctx context.Context,
 	userID string,
@@ -177,6 +208,23 @@ func (f *fakeTransactionRepository) ListStatementEntries(
 		return port.StatementEntryPage{}, f.listStatementEntriesErr
 	}
 	return f.listStatementEntriesPage, nil
+}
+
+func (f *fakeTransactionRepository) ListReversedEntries(
+	ctx context.Context,
+	userID string,
+	page port.ReversedEntryQuery,
+) (port.ReversedEntryPage, error) {
+	f.listReversedEntriesCalls++
+	f.listReversedEntriesUserID = userID
+	f.listReversedEntriesQuery = page
+	if f.listReversedEntries != nil {
+		return f.listReversedEntries(ctx, userID, page)
+	}
+	if f.listReversedEntriesErr != nil {
+		return port.ReversedEntryPage{}, f.listReversedEntriesErr
+	}
+	return f.listReversedEntriesPage, nil
 }
 
 type fakeBalanceRepository struct {

@@ -23,3 +23,13 @@ settings:
   timeout: 0
   followRedirects: true
   maxRedirects: 5
+
+docs: |-
+  Returns one transaction header + its postings by `id` and `occurred_at` lookup key
+  (strong read, 404 when missing).
+
+  A reversed original keeps its header and postings and adds `reversed_at`,
+  `reversed_by_transaction_id`, and `reversed_by_occurred_at` (the reversal's
+  `occurred_at`). A reversal is fetched the same way and returns reversed postings plus
+  `reverses_transaction_id` and `reverses_occurred_at` (the original's `occurred_at`).
+  Missing links are omitted.
