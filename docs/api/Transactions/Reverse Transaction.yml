@@ -56,5 +56,11 @@ docs: |-
   projection for `GET /transactions/reversed` in one TransactWriteItems. Worst case at
   N=32/D=32 is exactly 100 items. The reversal has no summary or statement projections.
 
-  Returns 201 `{"id":"<reversal-id>"}`. 404 when the original or one of its accounts is
-  missing; 409 when the original is already reversed; 400 for invalid occurred_at.
+  Posting accounts are resolved including tombstoned accounts (`deleted_at` set): a
+  historical transaction still reverses against a hidden-tombstoned account's retained
+  postings and `BALANCE#<account_id>` item, without un-deleting or modifying the account
+  item. A truly missing Account item (no account record at all) still rejects the request
+  with 404 and writes nothing.
+
+  Returns 201 `{"id":"<reversal-id>"}`. 404 when the original or one of its posting accounts
+  has no account record; 409 when the original is already reversed; 400 for invalid occurred_at.

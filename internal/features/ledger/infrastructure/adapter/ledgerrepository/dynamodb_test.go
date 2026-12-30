@@ -1879,6 +1879,18 @@ func TestDynamoDBUnitOfWork_CommitReversal(t *testing.T) {
 		if puts != 4 || updates != 3 || deletes != 3 {
 			t.Errorf("got puts %d updates %d deletes %d, want 4 3 3", puts, updates, deletes)
 		}
+		for index, item := range captured.TransactItems {
+			if item.Update != nil && item.Update.Key["SK"] != nil {
+				if sk, ok := item.Update.Key["SK"].(string); ok && len(sk) >= len("ACCOUNT#") && sk[:len("ACCOUNT#")] == "ACCOUNT#" {
+					t.Errorf("update %d: got account item mutation %v, want tombstone retained", index, item.Update.Key)
+				}
+			}
+			if item.Delete != nil && item.Delete.Key["SK"] != nil {
+				if sk, ok := item.Delete.Key["SK"].(string); ok && len(sk) >= len("ACCOUNT#") && sk[:len("ACCOUNT#")] == "ACCOUNT#" {
+					t.Errorf("delete %d: got account item mutation %v, want tombstone retained", index, item.Delete.Key)
+				}
+			}
+		}
 
 		headerPut := captured.TransactItems[0].Put
 		if headerPut == nil {

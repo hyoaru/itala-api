@@ -200,7 +200,7 @@ func (l *Ledger) Reverse(ctx context.Context, input ReverseInput) (ReverseResult
 			Amount:    posting.Amount.Negate(),
 		})
 	}
-	accounts, err := l.loadAccounts(ctx, input.UserID, reversalPostings)
+	accounts, err := l.loadAccountsIncludingTombstones(ctx, input.UserID, reversalPostings)
 	if err != nil {
 		return ReverseResult{}, err
 	}
@@ -298,6 +298,33 @@ func (l *Ledger) loadAccounts(ctx context.Context, userID string, postings []Pos
 			return nil, account.ErrAccountDeleted
 		}
 		accounts[accountID] = found
+	}
+
+	return accounts, nil
+}
+
+// loadAccountsIncludingTombstones resolves accounts for reversal. Tombstoned
+// accounts (deleted_at set) remain valid targets because their postings,
+// balances, and summaries are retained; only a truly missing Account item is
+// rejected. The returned accounts are never modified or un-deleted.
+func (l *Ledger) loadAccountsIncludingTombstones(ctx context.Context, userID string, postings []PostingInput) (map[string]account.Account, error) {
+	accountIDs := distinctAccountIDs(postings)
+	if len(accountIDs) == 0 {
+		return map[string]account.Account{}, nil
+	}
+
+	found, err := l.accountRepository.FindByIDs(ctx, userID, accountIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	accounts := make(map[string]account.Account, len(accountIDs))
+	for _, accountID := range accountIDs {
+		existing, ok := found[accountID]
+		if !ok {
+			return nil, account.ErrAccountNotFound
+		}
+		accounts[accountID] = existing
 	}
 
 	return accounts, nil
