@@ -23,6 +23,8 @@ type LedgerUnitOfWork = port.LedgerUnitOfWork
 type IdempotencyRecord = port.IdempotencyRecord
 type LedgerPlan = port.LedgerPlan
 type TransactionDetail = port.TransactionDetail
+type TransactionSummaryQuery = port.TransactionSummaryQuery
+type TransactionSummaryPage = port.TransactionSummaryPage
 
 var (
 	ErrTransactionNotFound = port.ErrTransactionNotFound
@@ -30,6 +32,7 @@ var (
 	ErrIdempotencyMismatch = port.ErrIdempotencyMismatch
 	ErrConditionFailed     = port.ErrConditionFailed
 	ErrBalanceNotFound     = port.ErrBalanceNotFound
+	ErrInvalidCursor       = port.ErrInvalidCursor
 
 	ErrInvalidDescription    = entity.ErrInvalidDescription
 	ErrInvalidOccurredAt     = entity.ErrInvalidOccurredAt
@@ -38,6 +41,7 @@ var (
 	ErrInvalidPostingAmount  = entity.ErrInvalidPostingAmount
 	ErrInvalidPostingSum     = entity.ErrInvalidPostingSum
 	ErrInvalidIdempotencyKey = entity.ErrInvalidIdempotencyKey
+	ErrInvalidLimit          = entity.ErrInvalidLimit
 )
 
 func NewDynamoDBTransactionRepository(client dynamodbclient.DynamoDBClient, tableName string) TransactionRepository {
@@ -76,4 +80,13 @@ type (
 
 func NewGetTransaction(transactionRepository TransactionRepository) usecase.UseCase[GetTransactionRequest, GetTransactionResponse] {
 	return ledgerusecase.NewGetTransaction(transactionRepository)
+}
+
+type (
+	ListActivityRequest  = ledgerusecase.ListActivityRequest
+	ListActivityResponse = ledgerusecase.ListActivityResponse
+)
+
+func NewListActivity(transactionRepository TransactionRepository) usecase.UseCase[ListActivityRequest, ListActivityResponse] {
+	return ledgerusecase.NewListActivity(transactionRepository)
 }

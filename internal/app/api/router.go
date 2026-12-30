@@ -79,7 +79,7 @@ func NewRouter(
 
 		r.Route("/transactions", func(r chi.Router) {
 			r.Post("/", ledgerHandler.Record)
-			r.Get("/", transactionHandler.List)
+			r.Get("/", ledgerHandler.Activity)
 			r.Get("/{id}", ledgerHandler.Detail)
 			r.Put("/{id}", transactionHandler.Update)
 			r.Delete("/{id}", transactionHandler.Delete)

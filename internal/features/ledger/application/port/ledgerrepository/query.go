@@ -10,6 +10,16 @@ type TransactionDetail struct {
 	Postings    []entity.Posting
 }
 
+type TransactionSummaryQuery struct {
+	Limit  int32
+	Cursor *string
+}
+
+type TransactionSummaryPage struct {
+	Summaries  []entity.TransactionSummary
+	NextCursor *string
+}
+
 type BalanceDelta struct {
 	AccountID string
 	Amount    valueobject.Decimal

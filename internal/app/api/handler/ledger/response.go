@@ -38,3 +38,14 @@ func writeDetailError(w http.ResponseWriter, err error) {
 		res.WriteError(w, "INTERNAL_SERVER_ERROR", "internal server error", http.StatusInternalServerError)
 	}
 }
+
+func writeActivityError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ledger.ErrInvalidCursor):
+		res.WriteError(w, "INVALID_REQUEST", "invalid cursor", http.StatusBadRequest)
+	case errors.Is(err, ledger.ErrInvalidLimit):
+		res.WriteError(w, "INVALID_REQUEST", "limit must be between 1 and 40", http.StatusBadRequest)
+	default:
+		res.WriteError(w, "INTERNAL_SERVER_ERROR", "internal server error", http.StatusInternalServerError)
+	}
+}

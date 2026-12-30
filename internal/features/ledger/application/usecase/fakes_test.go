@@ -51,6 +51,13 @@ type fakeTransactionRepository struct {
 	findOneErr        error
 	findOneCalls      int
 	findOneOccurredAt time.Time
+
+	listSummaries       func(ctx context.Context, userID string, page port.TransactionSummaryQuery) (port.TransactionSummaryPage, error)
+	listSummariesPage   port.TransactionSummaryPage
+	listSummariesErr    error
+	listSummariesCalls  int
+	listSummariesUserID string
+	listSummariesQuery  port.TransactionSummaryQuery
 }
 
 func newFakeTransactionRepository() *fakeTransactionRepository {
@@ -90,6 +97,23 @@ func (f *fakeTransactionRepository) FindOne(
 	}
 
 	return f.detail, nil
+}
+
+func (f *fakeTransactionRepository) ListSummaries(
+	ctx context.Context,
+	userID string,
+	page port.TransactionSummaryQuery,
+) (port.TransactionSummaryPage, error) {
+	f.listSummariesCalls++
+	f.listSummariesUserID = userID
+	f.listSummariesQuery = page
+	if f.listSummaries != nil {
+		return f.listSummaries(ctx, userID, page)
+	}
+	if f.listSummariesErr != nil {
+		return port.TransactionSummaryPage{}, f.listSummariesErr
+	}
+	return f.listSummariesPage, nil
 }
 
 type fakeUnitOfWork struct {

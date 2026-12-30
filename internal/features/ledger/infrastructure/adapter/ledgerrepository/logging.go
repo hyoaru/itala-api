@@ -48,6 +48,23 @@ func (r *LoggingTransactionRepository) FindOne(
 	return result, nil
 }
 
+func (r *LoggingTransactionRepository) ListSummaries(
+	ctx context.Context,
+	userID string,
+	page port.TransactionSummaryQuery,
+) (port.TransactionSummaryPage, error) {
+	logger.Debug("Listing transaction summaries", "limit", page.Limit)
+
+	result, err := r.inner.ListSummaries(ctx, userID, page)
+	if err != nil {
+		logger.Warn("Failed to list transaction summaries", "error", err)
+		return result, err
+	}
+
+	logger.Info("Transaction summaries listed", "count", len(result.Summaries))
+	return result, nil
+}
+
 type LoggingBalanceRepository struct {
 	inner port.BalanceRepository
 }

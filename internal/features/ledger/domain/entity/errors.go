@@ -10,4 +10,5 @@ var (
 	ErrInvalidPostingAmount  = errors.New("posting amount must be non-zero")
 	ErrInvalidPostingSum     = errors.New("posting amounts must sum to zero")
 	ErrInvalidIdempotencyKey = errors.New("idempotency key is required")
+	ErrInvalidLimit          = errors.New("limit must be between 1 and 40")
 )

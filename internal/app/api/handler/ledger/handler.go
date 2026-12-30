@@ -8,4 +8,5 @@ import (
 type LedgerHandler struct {
 	RecordTransaction usecase.UseCase[ledger.RecordTransactionRequest, ledger.RecordTransactionResponse]
 	GetTransaction    usecase.UseCase[ledger.GetTransactionRequest, ledger.GetTransactionResponse]
+	ListActivity      usecase.UseCase[ledger.ListActivityRequest, ledger.ListActivityResponse]
 }

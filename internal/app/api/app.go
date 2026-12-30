@@ -52,6 +52,7 @@ func New() *App {
 	ledgerHandler := &handler.LedgerHandler{
 		RecordTransaction: ledger.NewRecordTransaction(ledgerTransactionRepository, ledgerUnitOfWork, accountRepository),
 		GetTransaction:    ledger.NewGetTransaction(ledgerTransactionRepository),
+		ListActivity:      ledger.NewListActivity(ledgerTransactionRepository),
 	}
 
 	router := NewRouter(identityProvider, *categoryHandler, *accountHandler, *transactionHandler, *ledgerHandler)

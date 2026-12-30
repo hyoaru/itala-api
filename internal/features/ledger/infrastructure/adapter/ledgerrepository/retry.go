@@ -57,6 +57,23 @@ func (r *RetryTransactionRepository) FindOne(
 	return result, nil
 }
 
+func (r *RetryTransactionRepository) ListSummaries(
+	ctx context.Context,
+	userID string,
+	page port.TransactionSummaryQuery,
+) (port.TransactionSummaryPage, error) {
+	var result port.TransactionSummaryPage
+	err := run(ctx, r.maxAttempts, r.delay, r.maxDelay, func() error {
+		var err error
+		result, err = r.inner.ListSummaries(ctx, userID, page)
+		return err
+	})
+	if err != nil {
+		return port.TransactionSummaryPage{}, err
+	}
+	return result, nil
+}
+
 type RetryBalanceRepository struct {
 	inner       port.BalanceRepository
 	maxAttempts int8
@@ -117,7 +134,8 @@ func isRetryable(err error) bool {
 		!errors.Is(err, port.ErrIdempotencyNotFound) &&
 		!errors.Is(err, port.ErrIdempotencyMismatch) &&
 		!errors.Is(err, port.ErrConditionFailed) &&
-		!errors.Is(err, port.ErrBalanceNotFound)
+		!errors.Is(err, port.ErrBalanceNotFound) &&
+		!errors.Is(err, port.ErrInvalidCursor)
 }
 
 func run(

@@ -44,6 +44,40 @@ type idempotencyItem struct {
 	CreatedAt     string `dynamodbav:"created_at"`
 }
 
+type transactionSummaryItem struct {
+	ID                  string                `dynamodbav:"id"`
+	TransactionID       string                `dynamodbav:"transaction_id"`
+	Description         string                `dynamodbav:"description"`
+	OccurredAt          string                `dynamodbav:"occurred_at"`
+	DisplayAmount       attributevalue.Number `dynamodbav:"display_amount"`
+	DisplayAccountID    string                `dynamodbav:"display_account_id"`
+	DisplayKind         string                `dynamodbav:"display_kind"`
+	DisplayAccountCount int                   `dynamodbav:"display_account_count"`
+}
+
+func (i transactionSummaryItem) toDomain() (entity.TransactionSummary, error) {
+	occurredAt, err := entity.ParseOccurredAt(i.OccurredAt)
+	if err != nil {
+		return entity.TransactionSummary{}, fmt.Errorf("parse summary occurred_at: %w", err)
+	}
+
+	displayAmount, err := valueobject.NewDecimal(i.DisplayAmount.String())
+	if err != nil {
+		return entity.TransactionSummary{}, fmt.Errorf("parse summary display_amount: %w", err)
+	}
+
+	return entity.TransactionSummary{
+		ID:                  i.ID,
+		TransactionID:       i.TransactionID,
+		Description:         i.Description,
+		OccurredAt:          occurredAt,
+		DisplayAmount:       displayAmount,
+		DisplayAccountID:    i.DisplayAccountID,
+		DisplayKind:         entity.DisplayKind(i.DisplayKind),
+		DisplayAccountCount: i.DisplayAccountCount,
+	}, nil
+}
+
 func (r *DynamoDBTransactionRepository) FindIdempotencyResult(ctx context.Context, keyHash string) (port.IdempotencyRecord, error) {
 	var item idempotencyItem
 	err := r.client.GetItem(ctx, &dynamodbclient.GetItemInput{
@@ -152,4 +186,56 @@ func (r *DynamoDBTransactionRepository) FindOne(
 	}
 
 	return port.TransactionDetail{Transaction: transaction, Postings: postings}, nil
+}
+
+func (r *DynamoDBTransactionRepository) ListSummaries(
+	ctx context.Context,
+	userID string,
+	page port.TransactionSummaryQuery,
+) (port.TransactionSummaryPage, error) {
+	var startKey map[string]any
+	if page.Cursor != nil {
+		decoded, err := port.DecodeCursor(*page.Cursor)
+		if err != nil {
+			return port.TransactionSummaryPage{}, err
+		}
+		startKey = decoded
+	}
+
+	var items []transactionSummaryItem
+	metadata, err := r.client.Query(ctx, &dynamodbclient.QueryInput{
+		TableName:              r.tableName,
+		ConsistentRead:         aws.Bool(true),
+		ScanIndexForward:       aws.Bool(false),
+		Limit:                  aws.Int32(page.Limit),
+		ExclusiveStartKey:      startKey,
+		KeyConditionExpression: aws.String("PK = :pk AND begins_with(SK, :sk)"),
+		ExpressionAttributeValues: map[string]any{
+			":pk": fmt.Sprintf("USER#%s", userID),
+			":sk": "TRANSACTION_SUMMARY#",
+		},
+	}, &items)
+	if err != nil {
+		return port.TransactionSummaryPage{}, fmt.Errorf("list transaction summaries: %w", err)
+	}
+
+	summaries := make([]entity.TransactionSummary, 0, len(items))
+	for _, item := range items {
+		summary, err := item.toDomain()
+		if err != nil {
+			return port.TransactionSummaryPage{}, err
+		}
+		summaries = append(summaries, summary)
+	}
+
+	if metadata.LastEvaluatedKey == nil {
+		return port.TransactionSummaryPage{Summaries: summaries}, nil
+	}
+
+	nextCursor, err := port.EncodeCursor(metadata.LastEvaluatedKey)
+	if err != nil {
+		return port.TransactionSummaryPage{}, fmt.Errorf("encode next cursor: %w", err)
+	}
+
+	return port.TransactionSummaryPage{Summaries: summaries, NextCursor: &nextCursor}, nil
 }

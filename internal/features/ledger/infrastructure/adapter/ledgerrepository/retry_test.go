@@ -22,6 +22,7 @@ func TestIsRetryable(t *testing.T) {
 		{name: "idempotency mismatch", err: port.ErrIdempotencyMismatch, want: false},
 		{name: "condition failed", err: port.ErrConditionFailed, want: false},
 		{name: "balance not found", err: port.ErrBalanceNotFound, want: false},
+		{name: "invalid cursor", err: port.ErrInvalidCursor, want: false},
 		{name: "generic error", err: errors.New("boom"), want: true},
 	}
 

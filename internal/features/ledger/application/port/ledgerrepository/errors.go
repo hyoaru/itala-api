@@ -8,4 +8,5 @@ var (
 	ErrIdempotencyMismatch = errors.New("idempotency key conflict")
 	ErrConditionFailed     = errors.New("condition failed")
 	ErrBalanceNotFound     = errors.New("balance not found")
+	ErrInvalidCursor       = errors.New("invalid cursor")
 )

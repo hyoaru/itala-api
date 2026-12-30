@@ -31,6 +31,14 @@ func (r *DecoratedTransactionRepository) FindOne(
 	return r.inner.FindOne(ctx, userID, id, occurredAt)
 }
 
+func (r *DecoratedTransactionRepository) ListSummaries(
+	ctx context.Context,
+	userID string,
+	page port.TransactionSummaryQuery,
+) (port.TransactionSummaryPage, error) {
+	return r.inner.ListSummaries(ctx, userID, page)
+}
+
 type DecoratedBalanceRepository struct {
 	inner port.BalanceRepository
 }
