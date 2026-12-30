@@ -1,0 +1,608 @@
+package ledger
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
+
+	port "github.com/hyoaru/itala-api/internal/features/ledger/application/port/ledgerrepository"
+	entity "github.com/hyoaru/itala-api/internal/features/ledger/domain/entity"
+	"github.com/hyoaru/itala-api/internal/shared/domain/valueobject"
+	"github.com/hyoaru/itala-api/internal/shared/infrastructure/external/dynamodbclient"
+)
+
+type fakeDynamoDBClient struct {
+	dynamodbclient.DynamoDBClient
+
+	transactWriteItems func(ctx context.Context, input *dynamodbclient.TransactWriteItemsInput) error
+	getItem            func(ctx context.Context, input *dynamodbclient.GetItemInput, output any) error
+	query              func(ctx context.Context, input *dynamodbclient.QueryInput, output any) (dynamodbclient.QueryOutput, error)
+}
+
+func (f *fakeDynamoDBClient) TransactWriteItems(ctx context.Context, input *dynamodbclient.TransactWriteItemsInput) error {
+	return f.transactWriteItems(ctx, input)
+}
+
+func (f *fakeDynamoDBClient) GetItem(ctx context.Context, input *dynamodbclient.GetItemInput, output any) error {
+	return f.getItem(ctx, input, output)
+}
+
+func (f *fakeDynamoDBClient) Query(
+	ctx context.Context,
+	input *dynamodbclient.QueryInput,
+	output any,
+) (dynamodbclient.QueryOutput, error) {
+	return f.query(ctx, input, output)
+}
+
+func testDecimal(t *testing.T, value string) valueobject.Decimal {
+	t.Helper()
+
+	decimal, err := valueobject.NewDecimal(value)
+	if err != nil {
+		t.Fatalf("new decimal %q: %v", value, err)
+	}
+	return decimal
+}
+
+func assertDecimal(t *testing.T, got any, want string) {
+	t.Helper()
+
+	decimal, ok := got.(dynamodbclient.Decimal)
+	if !ok {
+		t.Errorf("got %T (%v), want dynamodbclient.Decimal", got, got)
+		return
+	}
+	if valueobject.Decimal(decimal).String() != want {
+		t.Errorf("got %v, want %v", valueobject.Decimal(decimal).String(), want)
+	}
+}
+
+func assertItem(t *testing.T, got map[string]any, want map[string]any) {
+	t.Helper()
+
+	if len(got) != len(want) {
+		t.Errorf("got %d attributes, want %d: %v", len(got), len(want), got)
+	}
+	for key, wantValue := range want {
+		if value, ok := wantValue.(string); ok {
+			if gotValue, ok := got[key].(string); ok && gotValue == value {
+				continue
+			}
+		}
+		if got[key] == nil && wantValue == nil {
+			continue
+		}
+		if gotValue, ok := got[key].(string); ok {
+			if wantValue, ok := wantValue.(string); ok && gotValue == wantValue {
+				continue
+			}
+		}
+		if gotValue, ok := got[key].(int); ok {
+			if wantValue, ok := wantValue.(int); ok && gotValue == wantValue {
+				continue
+			}
+		}
+		if gotValue, ok := got[key].(int64); ok {
+			if wantValue, ok := wantValue.(int64); ok && gotValue == wantValue {
+				continue
+			}
+		}
+		if _, ok := got[key].(dynamodbclient.Decimal); ok {
+			if wantValue, ok := wantValue.(string); ok {
+				assertDecimal(t, got[key], wantValue)
+				continue
+			}
+		}
+		t.Errorf("item %q: got %v, want %v", key, got[key], wantValue)
+	}
+}
+
+func testPlan(t *testing.T) port.LedgerPlan {
+	t.Helper()
+
+	occurredAt := time.Date(2026, 11, 20, 1, 41, 0, 0, time.UTC)
+	createdAt := occurredAt.Add(2 * time.Second)
+
+	return port.LedgerPlan{
+		UserID: "user-1",
+		Transaction: entity.Transaction{
+			ID:          "txn-1",
+			Description: "Weekly groceries",
+			OccurredAt:  occurredAt,
+			CreatedAt:   createdAt,
+		},
+		Postings: []entity.Posting{
+			{ID: "post-1", TransactionID: "txn-1", AccountID: "cash-id", Amount: testDecimal(t, "-1250")},
+			{ID: "post-2", TransactionID: "txn-1", AccountID: "groceries-id", Amount: testDecimal(t, "1250")},
+		},
+		Summary: entity.TransactionSummary{
+			ID:                  "txn-1",
+			TransactionID:       "txn-1",
+			Description:         "Weekly groceries",
+			OccurredAt:          occurredAt,
+			DisplayAmount:       testDecimal(t, "-1250"),
+			DisplayAccountID:    "cash-id",
+			DisplayKind:         entity.DisplayKindExpense,
+			DisplayAccountCount: 2,
+		},
+		StatementEntries: []entity.AccountStatementEntry{
+			{
+				ID:                    "post-1",
+				TransactionID:         "txn-1",
+				AccountID:             "cash-id",
+				Amount:                testDecimal(t, "-1250"),
+				Description:           "Weekly groceries",
+				TransactionOccurredAt: occurredAt,
+			},
+			{
+				ID:                    "post-2",
+				TransactionID:         "txn-1",
+				AccountID:             "groceries-id",
+				Amount:                testDecimal(t, "1250"),
+				Description:           "Weekly groceries",
+				TransactionOccurredAt: occurredAt,
+			},
+		},
+		BalanceDeltas: []port.BalanceDelta{
+			{AccountID: "cash-id", Amount: testDecimal(t, "-1250")},
+			{AccountID: "groceries-id", Amount: testDecimal(t, "1250")},
+		},
+		Idempotency: port.IdempotencyRecord{
+			KeyHash:       "hash-1",
+			RequestHash:   "request-hash-1",
+			TransactionID: "txn-1",
+			CreatedAt:     createdAt,
+		},
+	}
+}
+
+func TestDynamoDBUnitOfWork_Commit(t *testing.T) {
+	t.Run("writes the full ledger item set in one transaction", func(t *testing.T) {
+		calls := 0
+		var captured *dynamodbclient.TransactWriteItemsInput
+		client := &fakeDynamoDBClient{
+			transactWriteItems: func(ctx context.Context, input *dynamodbclient.TransactWriteItemsInput) error {
+				calls++
+				captured = input
+				return nil
+			},
+		}
+		unitOfWork := NewDynamoDBUnitOfWork(client, "table")
+		plan := testPlan(t)
+
+		if err := unitOfWork.Commit(context.Background(), plan); err != nil {
+			t.Fatalf("got %v, want %v", err, nil)
+		}
+
+		if calls != 1 {
+			t.Fatalf("got %d transact calls, want %d", calls, 1)
+		}
+		if len(captured.TransactItems) != 9 {
+			t.Fatalf("got %d transact items, want %d", len(captured.TransactItems), 9)
+		}
+
+		headerPut := captured.TransactItems[0].Put
+		if headerPut == nil {
+			t.Fatal("got nil header put, want non-nil")
+		}
+		if headerPut.TableName != "table" {
+			t.Errorf("got %v, want %v", headerPut.TableName, "table")
+		}
+		if headerPut.ConditionExpression == nil || *headerPut.ConditionExpression != "attribute_not_exists(PK)" {
+			t.Errorf("got condition %v, want attribute_not_exists(PK)", headerPut.ConditionExpression)
+		}
+		assertItem(t, headerPut.Item, map[string]any{
+			"PK":          "USER#user-1",
+			"SK":          "TRANSACTION#2026-11-20T01:41:00Z#txn-1",
+			"id":          "txn-1",
+			"description": "Weekly groceries",
+			"occurred_at": "2026-11-20T01:41:00Z",
+			"created_at":  "2026-11-20T01:41:02Z",
+		})
+
+		for index, posting := range plan.Postings {
+			put := captured.TransactItems[1+index].Put
+			if put == nil {
+				t.Fatalf("posting %d: got nil put, want non-nil", index)
+			}
+			if put.ConditionExpression != nil {
+				t.Errorf("posting %d: got condition %v, want nil", index, put.ConditionExpression)
+			}
+			want := map[string]any{
+				"PK":             "USER#user-1",
+				"SK":             "TRANSACTION#2026-11-20T01:41:00Z#txn-1#POSTING#" + posting.ID,
+				"id":             posting.ID,
+				"transaction_id": "txn-1",
+				"account_id":     posting.AccountID,
+			}
+			if len(put.Item) != len(want)+1 {
+				t.Errorf("posting %d: got %d attributes, want %d", index, len(put.Item), len(want)+1)
+			}
+			for key, value := range want {
+				if put.Item[key] != value {
+					t.Errorf("posting %d %q: got %v, want %v", index, key, put.Item[key], value)
+				}
+			}
+			assertDecimal(t, put.Item["amount"], posting.Amount.String())
+		}
+
+		summaryPut := captured.TransactItems[3].Put
+		if summaryPut == nil {
+			t.Fatal("got nil summary put, want non-nil")
+		}
+		if summaryPut.ConditionExpression != nil {
+			t.Errorf("got condition %v, want nil", summaryPut.ConditionExpression)
+		}
+		wantSummary := map[string]any{
+			"PK":                    "USER#user-1",
+			"SK":                    "TRANSACTION_SUMMARY#2026-11-20T01:41:00Z#txn-1",
+			"id":                    "txn-1",
+			"transaction_id":        "txn-1",
+			"description":           "Weekly groceries",
+			"occurred_at":           "2026-11-20T01:41:00Z",
+			"display_account_id":    "cash-id",
+			"display_kind":          "expense",
+			"display_account_count": 2,
+		}
+		if len(summaryPut.Item) != len(wantSummary)+1 {
+			t.Errorf("got %d summary attributes, want %d", len(summaryPut.Item), len(wantSummary)+1)
+		}
+		for key, value := range wantSummary {
+			if summaryPut.Item[key] != value {
+				t.Errorf("summary %q: got %v, want %v", key, summaryPut.Item[key], value)
+			}
+		}
+		assertDecimal(t, summaryPut.Item["display_amount"], "-1250")
+
+		for index, entry := range plan.StatementEntries {
+			put := captured.TransactItems[4+index].Put
+			if put == nil {
+				t.Fatalf("entry %d: got nil put, want non-nil", index)
+			}
+			want := map[string]any{
+				"PK":                      "USER#user-1",
+				"SK":                      "ACCOUNT_STATEMENT_ENTRY#" + entry.AccountID + "#2026-11-20T01:41:00Z#" + entry.ID,
+				"id":                      entry.ID,
+				"transaction_id":          "txn-1",
+				"account_id":              entry.AccountID,
+				"description":             "Weekly groceries",
+				"transaction_occurred_at": "2026-11-20T01:41:00Z",
+			}
+			if len(put.Item) != len(want)+1 {
+				t.Errorf("entry %d: got %d attributes, want %d", index, len(put.Item), len(want)+1)
+			}
+			for key, value := range want {
+				if put.Item[key] != value {
+					t.Errorf("entry %d %q: got %v, want %v", index, key, put.Item[key], value)
+				}
+			}
+			assertDecimal(t, put.Item["amount"], entry.Amount.String())
+		}
+
+		for index, delta := range plan.BalanceDeltas {
+			update := captured.TransactItems[6+index].Update
+			if update == nil {
+				t.Fatalf("delta %d: got nil update, want non-nil", index)
+			}
+			if update.ConditionExpression != nil {
+				t.Errorf("delta %d: got condition %v, want nil", index, update.ConditionExpression)
+			}
+			if update.Key["PK"] != "USER#user-1" || update.Key["SK"] != "BALANCE#"+delta.AccountID {
+				t.Errorf("delta %d: got key %v", index, update.Key)
+			}
+			if update.UpdateExpression != "SET account_id = if_not_exists(account_id, :account_id), updated_at = if_not_exists(updated_at, :updated_at) ADD #balance :delta" {
+				t.Errorf("delta %d: got expression %v", index, update.UpdateExpression)
+			}
+			if update.ExpressionAttributeNames["#balance"] != "balance" {
+				t.Errorf("delta %d: got names %v", index, update.ExpressionAttributeNames)
+			}
+			if update.ExpressionAttributeValues[":account_id"] != delta.AccountID {
+				t.Errorf("delta %d: got account_id %v", index, update.ExpressionAttributeValues[":account_id"])
+			}
+			if update.ExpressionAttributeValues[":updated_at"] != "2026-11-20T01:41:02Z" {
+				t.Errorf("delta %d: got updated_at %v", index, update.ExpressionAttributeValues[":updated_at"])
+			}
+			assertDecimal(t, update.ExpressionAttributeValues[":delta"], delta.Amount.String())
+		}
+
+		idempotencyPut := captured.TransactItems[8].Put
+		if idempotencyPut == nil {
+			t.Fatal("got nil idempotency put, want non-nil")
+		}
+		if idempotencyPut.ConditionExpression == nil || *idempotencyPut.ConditionExpression != "attribute_not_exists(PK)" {
+			t.Errorf("got condition %v, want attribute_not_exists(PK)", idempotencyPut.ConditionExpression)
+		}
+		assertItem(t, idempotencyPut.Item, map[string]any{
+			"PK":             "IDEMPOTENCY#hash-1",
+			"SK":             "#RESULT",
+			"request_hash":   "request-hash-1",
+			"transaction_id": "txn-1",
+			"created_at":     "2026-11-20T01:41:02Z",
+		})
+	})
+
+	t.Run("condition failure maps to condition failed with one call", func(t *testing.T) {
+		calls := 0
+		client := &fakeDynamoDBClient{
+			transactWriteItems: func(ctx context.Context, input *dynamodbclient.TransactWriteItemsInput) error {
+				calls++
+				return dynamodbclient.ErrConditionFailed
+			},
+		}
+		unitOfWork := NewDynamoDBUnitOfWork(client, "table")
+
+		err := unitOfWork.Commit(context.Background(), testPlan(t))
+
+		if !errors.Is(err, port.ErrConditionFailed) {
+			t.Errorf("got %v, want %v", err, port.ErrConditionFailed)
+		}
+		if calls != 1 {
+			t.Errorf("got %d calls, want %d", calls, 1)
+		}
+	})
+
+	t.Run("unexpected error wrapped", func(t *testing.T) {
+		boom := errors.New("boom")
+		client := &fakeDynamoDBClient{
+			transactWriteItems: func(ctx context.Context, input *dynamodbclient.TransactWriteItemsInput) error {
+				return boom
+			},
+		}
+		unitOfWork := NewDynamoDBUnitOfWork(client, "table")
+
+		err := unitOfWork.Commit(context.Background(), testPlan(t))
+
+		if !errors.Is(err, boom) {
+			t.Errorf("got %v, want %v", err, boom)
+		}
+	})
+}
+
+func TestDynamoDBTransactionRepository_FindOne(t *testing.T) {
+	occurredAt := time.Date(2026, 11, 20, 1, 41, 0, 0, time.UTC)
+	createdAt := occurredAt.Add(2 * time.Second)
+	reversedAt := occurredAt.Add(time.Hour)
+	reversedBy := "reversal-1"
+
+	t.Run("queries strongly consistently and parses header before postings", func(t *testing.T) {
+		var captured *dynamodbclient.QueryInput
+		client := &fakeDynamoDBClient{
+			query: func(ctx context.Context, input *dynamodbclient.QueryInput, output any) (dynamodbclient.QueryOutput, error) {
+				captured = input
+				items := output.(*[]ledgerItem)
+				*items = []ledgerItem{
+					{
+						SK:                      "TRANSACTION#2026-11-20T01:41:00Z#txn-1",
+						ID:                      "txn-1",
+						Description:             "Weekly groceries",
+						OccurredAt:              "2026-11-20T01:41:00Z",
+						CreatedAt:               "2026-11-20T01:41:02Z",
+						ReversedAt:              stringPointer("2026-11-20T02:41:00Z"),
+						ReversedByTransactionID: &reversedBy,
+					},
+					{
+						SK:            "TRANSACTION#2026-11-20T01:41:00Z#txn-1#POSTING#post-1",
+						ID:            "post-1",
+						TransactionID: "txn-1",
+						AccountID:     "cash-id",
+						Amount:        attributevalue.Number("-1250"),
+					},
+					{
+						SK:            "TRANSACTION#2026-11-20T01:41:00Z#txn-1#POSTING#post-2",
+						ID:            "post-2",
+						TransactionID: "txn-1",
+						AccountID:     "groceries-id",
+						Amount:        attributevalue.Number("1250"),
+					},
+				}
+				return dynamodbclient.QueryOutput{}, nil
+			},
+		}
+		repository := NewDynamoDBTransactionRepository(client, "table")
+
+		got, err := repository.FindOne(context.Background(), "user-1", "txn-1", occurredAt)
+		if err != nil {
+			t.Fatalf("got %v, want %v", err, nil)
+		}
+
+		if captured.TableName != "table" {
+			t.Errorf("got %v, want %v", captured.TableName, "table")
+		}
+		if captured.ConsistentRead == nil || !*captured.ConsistentRead {
+			t.Errorf("got consistent read %v, want true", captured.ConsistentRead)
+		}
+		if captured.ScanIndexForward == nil || !*captured.ScanIndexForward {
+			t.Errorf("got scan forward %v, want true", captured.ScanIndexForward)
+		}
+		if captured.KeyConditionExpression == nil || *captured.KeyConditionExpression != "PK = :pk AND begins_with(SK, :prefix)" {
+			t.Errorf("got key condition %v", captured.KeyConditionExpression)
+		}
+		if captured.ExpressionAttributeValues[":pk"] != "USER#user-1" {
+			t.Errorf("got :pk %v", captured.ExpressionAttributeValues[":pk"])
+		}
+		if captured.ExpressionAttributeValues[":prefix"] != "TRANSACTION#2026-11-20T01:41:00Z#txn-1" {
+			t.Errorf("got :prefix %v", captured.ExpressionAttributeValues[":prefix"])
+		}
+
+		if got.Transaction.ID != "txn-1" || got.Transaction.Description != "Weekly groceries" {
+			t.Errorf("got transaction %+v", got.Transaction)
+		}
+		if !got.Transaction.OccurredAt.Equal(occurredAt) {
+			t.Errorf("got %v, want %v", got.Transaction.OccurredAt, occurredAt)
+		}
+		if !got.Transaction.CreatedAt.Equal(createdAt) {
+			t.Errorf("got %v, want %v", got.Transaction.CreatedAt, createdAt)
+		}
+		if got.Transaction.ReversedAt == nil || !got.Transaction.ReversedAt.Equal(reversedAt) {
+			t.Errorf("got reversed_at %v, want %v", got.Transaction.ReversedAt, reversedAt)
+		}
+		if got.Transaction.ReversedByTransactionID != reversedBy {
+			t.Errorf("got %v, want %v", got.Transaction.ReversedByTransactionID, reversedBy)
+		}
+		if len(got.Postings) != 2 {
+			t.Fatalf("got %d postings, want %d", len(got.Postings), 2)
+		}
+		if got.Postings[0].ID != "post-1" || got.Postings[0].AccountID != "cash-id" || got.Postings[0].Amount.String() != "-1250" {
+			t.Errorf("got posting %+v", got.Postings[0])
+		}
+		if got.Postings[1].ID != "post-2" || got.Postings[1].AccountID != "groceries-id" || got.Postings[1].Amount.String() != "1250" {
+			t.Errorf("got posting %+v", got.Postings[1])
+		}
+	})
+
+	t.Run("missing header maps to transaction not found", func(t *testing.T) {
+		client := &fakeDynamoDBClient{
+			query: func(ctx context.Context, input *dynamodbclient.QueryInput, output any) (dynamodbclient.QueryOutput, error) {
+				items := output.(*[]ledgerItem)
+				*items = []ledgerItem{
+					{
+						SK:            "TRANSACTION#2026-11-20T01:41:00Z#txn-1#POSTING#post-1",
+						ID:            "post-1",
+						TransactionID: "txn-1",
+						AccountID:     "cash-id",
+						Amount:        attributevalue.Number("-1250"),
+					},
+				}
+				return dynamodbclient.QueryOutput{}, nil
+			},
+		}
+		repository := NewDynamoDBTransactionRepository(client, "table")
+
+		_, err := repository.FindOne(context.Background(), "user-1", "txn-1", occurredAt)
+
+		if !errors.Is(err, port.ErrTransactionNotFound) {
+			t.Errorf("got %v, want %v", err, port.ErrTransactionNotFound)
+		}
+	})
+
+	t.Run("query error wrapped", func(t *testing.T) {
+		boom := errors.New("boom")
+		client := &fakeDynamoDBClient{
+			query: func(ctx context.Context, input *dynamodbclient.QueryInput, output any) (dynamodbclient.QueryOutput, error) {
+				return dynamodbclient.QueryOutput{}, boom
+			},
+		}
+		repository := NewDynamoDBTransactionRepository(client, "table")
+
+		_, err := repository.FindOne(context.Background(), "user-1", "txn-1", occurredAt)
+
+		if !errors.Is(err, boom) {
+			t.Errorf("got %v, want %v", err, boom)
+		}
+	})
+}
+
+func TestDynamoDBTransactionRepository_FindIdempotencyResult(t *testing.T) {
+	createdAt := time.Date(2026, 11, 20, 1, 41, 2, 0, time.UTC)
+
+	t.Run("gets result strongly consistently", func(t *testing.T) {
+		var captured *dynamodbclient.GetItemInput
+		client := &fakeDynamoDBClient{
+			getItem: func(ctx context.Context, input *dynamodbclient.GetItemInput, output any) error {
+				captured = input
+				item := output.(*idempotencyItem)
+				item.RequestHash = "request-hash-1"
+				item.TransactionID = "txn-1"
+				item.CreatedAt = createdAt.Format(time.RFC3339Nano)
+				return nil
+			},
+		}
+		repository := NewDynamoDBTransactionRepository(client, "table")
+
+		got, err := repository.FindIdempotencyResult(context.Background(), "hash-1")
+		if err != nil {
+			t.Fatalf("got %v, want %v", err, nil)
+		}
+
+		if captured.TableName != "table" {
+			t.Errorf("got %v, want %v", captured.TableName, "table")
+		}
+		if captured.ConsistentRead == nil || !*captured.ConsistentRead {
+			t.Errorf("got consistent read %v, want true", captured.ConsistentRead)
+		}
+		if captured.Key["PK"] != "IDEMPOTENCY#hash-1" || captured.Key["SK"] != "#RESULT" {
+			t.Errorf("got key %v", captured.Key)
+		}
+		if got.KeyHash != "hash-1" || got.RequestHash != "request-hash-1" || got.TransactionID != "txn-1" {
+			t.Errorf("got %+v", got)
+		}
+		if !got.CreatedAt.Equal(createdAt) {
+			t.Errorf("got %v, want %v", got.CreatedAt, createdAt)
+		}
+	})
+
+	t.Run("missing result", func(t *testing.T) {
+		client := &fakeDynamoDBClient{
+			getItem: func(ctx context.Context, input *dynamodbclient.GetItemInput, output any) error {
+				return dynamodbclient.ErrItemNotFound
+			},
+		}
+		repository := NewDynamoDBTransactionRepository(client, "table")
+
+		_, err := repository.FindIdempotencyResult(context.Background(), "hash-1")
+
+		if !errors.Is(err, port.ErrIdempotencyNotFound) {
+			t.Errorf("got %v, want %v", err, port.ErrIdempotencyNotFound)
+		}
+	})
+}
+
+func TestDynamoDBBalanceRepository_FindOne(t *testing.T) {
+	updatedAt := time.Date(2026, 11, 20, 1, 41, 2, 0, time.UTC)
+
+	t.Run("gets balance strongly consistently", func(t *testing.T) {
+		var captured *dynamodbclient.GetItemInput
+		client := &fakeDynamoDBClient{
+			getItem: func(ctx context.Context, input *dynamodbclient.GetItemInput, output any) error {
+				captured = input
+				item := output.(*balanceItem)
+				item.AccountID = "cash-id"
+				item.Balance = attributevalue.Number("1250.50")
+				item.UpdatedAt = updatedAt.Format(time.RFC3339Nano)
+				return nil
+			},
+		}
+		repository := NewDynamoDBBalanceRepository(client, "table")
+
+		got, err := repository.FindOne(context.Background(), "user-1", "cash-id")
+		if err != nil {
+			t.Fatalf("got %v, want %v", err, nil)
+		}
+
+		if captured.ConsistentRead == nil || !*captured.ConsistentRead {
+			t.Errorf("got consistent read %v, want true", captured.ConsistentRead)
+		}
+		if captured.Key["PK"] != "USER#user-1" || captured.Key["SK"] != "BALANCE#cash-id" {
+			t.Errorf("got key %v", captured.Key)
+		}
+		if got.AccountID != "cash-id" || got.Balance.String() != "1250.5" {
+			t.Errorf("got %+v", got)
+		}
+		if !got.UpdatedAt.Equal(updatedAt) {
+			t.Errorf("got %v, want %v", got.UpdatedAt, updatedAt)
+		}
+	})
+
+	t.Run("missing balance", func(t *testing.T) {
+		client := &fakeDynamoDBClient{
+			getItem: func(ctx context.Context, input *dynamodbclient.GetItemInput, output any) error {
+				return dynamodbclient.ErrItemNotFound
+			},
+		}
+		repository := NewDynamoDBBalanceRepository(client, "table")
+
+		_, err := repository.FindOne(context.Background(), "user-1", "missing")
+
+		if !errors.Is(err, port.ErrBalanceNotFound) {
+			t.Errorf("got %v, want %v", err, port.ErrBalanceNotFound)
+		}
+	})
+}
+
+func stringPointer(value string) *string {
+	return &value
+}

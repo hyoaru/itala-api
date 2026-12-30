@@ -1,0 +1,165 @@
+package ledger
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	account "github.com/hyoaru/itala-api/internal/features/account"
+	port "github.com/hyoaru/itala-api/internal/features/ledger/application/port/ledgerrepository"
+	"github.com/hyoaru/itala-api/internal/shared/domain/valueobject"
+)
+
+type fakeAccountRepository struct {
+	account.AccountRepository
+
+	accounts     map[string]account.Account
+	findOneCalls int
+	findOneErr   error
+}
+
+func newFakeAccountRepository() *fakeAccountRepository {
+	return &fakeAccountRepository{accounts: map[string]account.Account{}}
+}
+
+func (f *fakeAccountRepository) seed(userID string, account account.Account) {
+	f.accounts[userID+"\x00"+account.ID] = account
+}
+
+func (f *fakeAccountRepository) FindOne(ctx context.Context, userID string, id string) (account.Account, error) {
+	f.findOneCalls++
+	if f.findOneErr != nil {
+		return account.Account{}, f.findOneErr
+	}
+
+	found, ok := f.accounts[userID+"\x00"+id]
+	if !ok {
+		return account.Account{}, account.ErrAccountNotFound
+	}
+
+	return found, nil
+}
+
+type fakeTransactionRepository struct {
+	port.TransactionRepository
+
+	idempotency          map[string]port.IdempotencyRecord
+	findIdempotencyErr   error
+	findIdempotencyCalls int
+
+	detail            port.TransactionDetail
+	findOneErr        error
+	findOneCalls      int
+	findOneOccurredAt time.Time
+}
+
+func newFakeTransactionRepository() *fakeTransactionRepository {
+	return &fakeTransactionRepository{idempotency: map[string]port.IdempotencyRecord{}}
+}
+
+func (f *fakeTransactionRepository) seedIdempotency(userID string, key string, record port.IdempotencyRecord) {
+	keyHash := port.HashIdempotencyKey(userID, port.OperationRecordTransaction, key)
+	record.KeyHash = keyHash
+	f.idempotency[keyHash] = record
+}
+
+func (f *fakeTransactionRepository) FindIdempotencyResult(ctx context.Context, keyHash string) (port.IdempotencyRecord, error) {
+	f.findIdempotencyCalls++
+	if f.findIdempotencyErr != nil {
+		return port.IdempotencyRecord{}, f.findIdempotencyErr
+	}
+
+	record, ok := f.idempotency[keyHash]
+	if !ok {
+		return port.IdempotencyRecord{}, port.ErrIdempotencyNotFound
+	}
+
+	return record, nil
+}
+
+func (f *fakeTransactionRepository) FindOne(
+	ctx context.Context,
+	userID string,
+	id string,
+	occurredAt time.Time,
+) (port.TransactionDetail, error) {
+	f.findOneCalls++
+	f.findOneOccurredAt = occurredAt
+	if f.findOneErr != nil {
+		return port.TransactionDetail{}, f.findOneErr
+	}
+
+	return f.detail, nil
+}
+
+type fakeUnitOfWork struct {
+	port.LedgerUnitOfWork
+
+	commitCalls int
+	plans       []port.LedgerPlan
+	commitFn    func(ctx context.Context, plan port.LedgerPlan) error
+	commitErr   error
+}
+
+func (f *fakeUnitOfWork) Commit(ctx context.Context, plan port.LedgerPlan) error {
+	f.commitCalls++
+	f.plans = append(f.plans, plan)
+	if f.commitFn != nil {
+		return f.commitFn(ctx, plan)
+	}
+	return f.commitErr
+}
+
+type recordFixture struct {
+	accounts     *fakeAccountRepository
+	transactions *fakeTransactionRepository
+	unitOfWork   *fakeUnitOfWork
+}
+
+func newRecordFixture(t *testing.T) *recordFixture {
+	t.Helper()
+
+	fixture := &recordFixture{
+		accounts:     newFakeAccountRepository(),
+		transactions: newFakeTransactionRepository(),
+		unitOfWork:   &fakeUnitOfWork{},
+	}
+	fixture.unitOfWork.commitFn = func(ctx context.Context, plan port.LedgerPlan) error {
+		if fixture.unitOfWork.commitErr != nil {
+			return fixture.unitOfWork.commitErr
+		}
+		fixture.transactions.idempotency[plan.Idempotency.KeyHash] = plan.Idempotency
+		return nil
+	}
+	return fixture
+}
+
+func (f *recordFixture) seedStandardAccounts() {
+	f.accounts.seed("user-1", account.Account{ID: "cash-id", Name: "Cash", Type: "asset"})
+	f.accounts.seed("user-1", account.Account{ID: "groceries-id", Name: "Groceries", Type: "expense"})
+}
+
+func mustDecimal(t *testing.T, value string) valueobject.Decimal {
+	t.Helper()
+
+	decimal, err := valueobject.NewDecimal(value)
+	if err != nil {
+		t.Fatalf("new decimal %q: %v", value, err)
+	}
+	return decimal
+}
+
+func standardRequest(t *testing.T) RecordTransactionRequest {
+	t.Helper()
+
+	return RecordTransactionRequest{
+		UserID:         "user-1",
+		Description:    "Weekly groceries",
+		OccurredAt:     "2026-11-20T09:41:00+08:00",
+		IdempotencyKey: "key-1",
+		Postings: []RecordTransactionPosting{
+			{AccountID: "cash-id", Amount: mustDecimal(t, "-1250.00")},
+			{AccountID: "groceries-id", Amount: mustDecimal(t, "1250.00")},
+		},
+	}
+}

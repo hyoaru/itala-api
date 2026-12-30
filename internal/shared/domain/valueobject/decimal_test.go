@@ -86,6 +86,28 @@ func TestDecimal_Divide(t *testing.T) {
 	})
 }
 
+func TestDecimal_ComparisonHelpers(t *testing.T) {
+	negative, _ := NewDecimal("-10.50")
+	positive, _ := NewDecimal("10.50")
+	zero, _ := NewDecimal("0")
+
+	if got := negative.Abs().String(); got != "10.5" {
+		t.Errorf("got %v, want %v", got, "10.5")
+	}
+	if !zero.IsZero() || negative.IsZero() {
+		t.Error("got wrong IsZero results")
+	}
+	if !negative.IsNegative() || positive.IsNegative() {
+		t.Error("got wrong IsNegative results")
+	}
+	if got := negative.Cmp(positive); got >= 0 {
+		t.Errorf("got %v, want negative result", got)
+	}
+	if got := positive.Abs().Cmp(negative.Abs()); got != 0 {
+		t.Errorf("got %v, want 0", got)
+	}
+}
+
 func TestDecimal_UnmarshalJSON(t *testing.T) {
 	t.Run("valid", func(t *testing.T) {
 		var got Decimal

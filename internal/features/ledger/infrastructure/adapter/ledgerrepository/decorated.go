@@ -1,0 +1,60 @@
+package ledger
+
+import (
+	"context"
+	"time"
+
+	port "github.com/hyoaru/itala-api/internal/features/ledger/application/port/ledgerrepository"
+	entity "github.com/hyoaru/itala-api/internal/features/ledger/domain/entity"
+)
+
+type DecoratedTransactionRepository struct {
+	inner port.TransactionRepository
+}
+
+func NewDecoratedTransactionRepository(inner port.TransactionRepository) *DecoratedTransactionRepository {
+	logging := NewLoggingTransactionRepository(inner)
+	retry := NewRetryTransactionRepository(logging, 5, 100*time.Millisecond, 2*time.Second)
+	return &DecoratedTransactionRepository{inner: retry}
+}
+
+func (r *DecoratedTransactionRepository) FindIdempotencyResult(ctx context.Context, keyHash string) (port.IdempotencyRecord, error) {
+	return r.inner.FindIdempotencyResult(ctx, keyHash)
+}
+
+func (r *DecoratedTransactionRepository) FindOne(
+	ctx context.Context,
+	userID string,
+	id string,
+	occurredAt time.Time,
+) (port.TransactionDetail, error) {
+	return r.inner.FindOne(ctx, userID, id, occurredAt)
+}
+
+type DecoratedBalanceRepository struct {
+	inner port.BalanceRepository
+}
+
+func NewDecoratedBalanceRepository(inner port.BalanceRepository) *DecoratedBalanceRepository {
+	logging := NewLoggingBalanceRepository(inner)
+	retry := NewRetryBalanceRepository(logging, 5, 100*time.Millisecond, 2*time.Second)
+	return &DecoratedBalanceRepository{inner: retry}
+}
+
+func (r *DecoratedBalanceRepository) FindOne(ctx context.Context, userID string, accountID string) (entity.Balance, error) {
+	return r.inner.FindOne(ctx, userID, accountID)
+}
+
+type DecoratedUnitOfWork struct {
+	inner port.LedgerUnitOfWork
+}
+
+func NewDecoratedUnitOfWork(inner port.LedgerUnitOfWork) *DecoratedUnitOfWork {
+	logging := NewLoggingUnitOfWork(inner)
+	retry := NewRetryUnitOfWork(logging, 5, 100*time.Millisecond, 2*time.Second)
+	return &DecoratedUnitOfWork{inner: retry}
+}
+
+func (u *DecoratedUnitOfWork) Commit(ctx context.Context, plan port.LedgerPlan) error {
+	return u.inner.Commit(ctx, plan)
+}

@@ -1,0 +1,11 @@
+package api
+
+import (
+	"github.com/hyoaru/itala-api/internal/features/ledger"
+	"github.com/hyoaru/itala-api/internal/shared/application/usecase"
+)
+
+type LedgerHandler struct {
+	RecordTransaction usecase.UseCase[ledger.RecordTransactionRequest, ledger.RecordTransactionResponse]
+	GetTransaction    usecase.UseCase[ledger.GetTransactionRequest, ledger.GetTransactionResponse]
+}

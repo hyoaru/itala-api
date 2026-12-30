@@ -1,0 +1,90 @@
+package ledger
+
+import (
+	"context"
+	"time"
+
+	port "github.com/hyoaru/itala-api/internal/features/ledger/application/port/ledgerrepository"
+	entity "github.com/hyoaru/itala-api/internal/features/ledger/domain/entity"
+	"github.com/hyoaru/itala-api/internal/shared/infrastructure/logger"
+)
+
+type LoggingTransactionRepository struct {
+	inner port.TransactionRepository
+}
+
+func NewLoggingTransactionRepository(inner port.TransactionRepository) *LoggingTransactionRepository {
+	return &LoggingTransactionRepository{inner: inner}
+}
+
+func (r *LoggingTransactionRepository) FindIdempotencyResult(ctx context.Context, keyHash string) (port.IdempotencyRecord, error) {
+	logger.Debug("Finding idempotency result", "key", keyHash)
+
+	result, err := r.inner.FindIdempotencyResult(ctx, keyHash)
+	if err != nil {
+		logger.Warn("Failed to find idempotency result", "error", err)
+		return result, err
+	}
+
+	logger.Info("Idempotency result found", "transaction_id", result.TransactionID)
+	return result, nil
+}
+
+func (r *LoggingTransactionRepository) FindOne(
+	ctx context.Context,
+	userID string,
+	id string,
+	occurredAt time.Time,
+) (port.TransactionDetail, error) {
+	logger.Debug("Finding transaction", "id", id)
+
+	result, err := r.inner.FindOne(ctx, userID, id, occurredAt)
+	if err != nil {
+		logger.Warn("Failed to find transaction", "error", err)
+		return result, err
+	}
+
+	logger.Info("Transaction found", "id", id)
+	return result, nil
+}
+
+type LoggingBalanceRepository struct {
+	inner port.BalanceRepository
+}
+
+func NewLoggingBalanceRepository(inner port.BalanceRepository) *LoggingBalanceRepository {
+	return &LoggingBalanceRepository{inner: inner}
+}
+
+func (r *LoggingBalanceRepository) FindOne(ctx context.Context, userID string, accountID string) (entity.Balance, error) {
+	logger.Debug("Finding balance", "account_id", accountID)
+
+	result, err := r.inner.FindOne(ctx, userID, accountID)
+	if err != nil {
+		logger.Warn("Failed to find balance", "error", err)
+		return result, err
+	}
+
+	logger.Info("Balance found", "account_id", accountID)
+	return result, nil
+}
+
+type LoggingUnitOfWork struct {
+	inner port.LedgerUnitOfWork
+}
+
+func NewLoggingUnitOfWork(inner port.LedgerUnitOfWork) *LoggingUnitOfWork {
+	return &LoggingUnitOfWork{inner: inner}
+}
+
+func (u *LoggingUnitOfWork) Commit(ctx context.Context, plan port.LedgerPlan) error {
+	logger.Debug("Committing ledger plan", "transaction_id", plan.Transaction.ID)
+
+	if err := u.inner.Commit(ctx, plan); err != nil {
+		logger.Warn("Failed to commit ledger plan", "error", err)
+		return err
+	}
+
+	logger.Info("Ledger plan committed", "transaction_id", plan.Transaction.ID)
+	return nil
+}

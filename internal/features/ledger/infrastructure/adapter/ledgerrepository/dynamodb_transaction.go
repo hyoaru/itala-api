@@ -1,0 +1,155 @@
+package ledger
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
+
+	port "github.com/hyoaru/itala-api/internal/features/ledger/application/port/ledgerrepository"
+	entity "github.com/hyoaru/itala-api/internal/features/ledger/domain/entity"
+	"github.com/hyoaru/itala-api/internal/shared/domain/valueobject"
+	"github.com/hyoaru/itala-api/internal/shared/infrastructure/external/dynamodbclient"
+)
+
+type DynamoDBTransactionRepository struct {
+	client    dynamodbclient.DynamoDBClient
+	tableName string
+}
+
+func NewDynamoDBTransactionRepository(client dynamodbclient.DynamoDBClient, tableName string) *DynamoDBTransactionRepository {
+	return &DynamoDBTransactionRepository{client: client, tableName: tableName}
+}
+
+type ledgerItem struct {
+	SK                      string                `dynamodbav:"SK"`
+	ID                      string                `dynamodbav:"id"`
+	TransactionID           string                `dynamodbav:"transaction_id"`
+	AccountID               string                `dynamodbav:"account_id"`
+	Description             string                `dynamodbav:"description"`
+	OccurredAt              string                `dynamodbav:"occurred_at"`
+	CreatedAt               string                `dynamodbav:"created_at"`
+	Amount                  attributevalue.Number `dynamodbav:"amount"`
+	ReversedAt              *string               `dynamodbav:"reversed_at"`
+	ReversedByTransactionID *string               `dynamodbav:"reversed_by_transaction_id"`
+}
+
+type idempotencyItem struct {
+	TransactionID string `dynamodbav:"transaction_id"`
+	RequestHash   string `dynamodbav:"request_hash"`
+	CreatedAt     string `dynamodbav:"created_at"`
+}
+
+func (r *DynamoDBTransactionRepository) FindIdempotencyResult(ctx context.Context, keyHash string) (port.IdempotencyRecord, error) {
+	var item idempotencyItem
+	err := r.client.GetItem(ctx, &dynamodbclient.GetItemInput{
+		TableName: r.tableName,
+		Key: map[string]any{
+			"PK": fmt.Sprintf("IDEMPOTENCY#%s", keyHash),
+			"SK": "#RESULT",
+		},
+		ConsistentRead: aws.Bool(true),
+	}, &item)
+	if err != nil {
+		if errors.Is(err, dynamodbclient.ErrItemNotFound) {
+			return port.IdempotencyRecord{}, port.ErrIdempotencyNotFound
+		}
+		return port.IdempotencyRecord{}, fmt.Errorf("find idempotency result: %w", err)
+	}
+
+	createdAt, err := time.Parse(time.RFC3339Nano, item.CreatedAt)
+	if err != nil {
+		return port.IdempotencyRecord{}, fmt.Errorf("parse idempotency created_at: %w", err)
+	}
+
+	return port.IdempotencyRecord{
+		KeyHash:       keyHash,
+		RequestHash:   item.RequestHash,
+		TransactionID: item.TransactionID,
+		CreatedAt:     createdAt,
+	}, nil
+}
+
+func (r *DynamoDBTransactionRepository) FindOne(
+	ctx context.Context,
+	userID string,
+	id string,
+	occurredAt time.Time,
+) (port.TransactionDetail, error) {
+	prefix := fmt.Sprintf("TRANSACTION#%s#%s", entity.FormatOccurredAt(occurredAt), id)
+
+	var items []ledgerItem
+	_, err := r.client.Query(ctx, &dynamodbclient.QueryInput{
+		TableName:              r.tableName,
+		ConsistentRead:         aws.Bool(true),
+		ScanIndexForward:       aws.Bool(true),
+		KeyConditionExpression: aws.String("PK = :pk AND begins_with(SK, :prefix)"),
+		ExpressionAttributeValues: map[string]any{
+			":pk":     fmt.Sprintf("USER#%s", userID),
+			":prefix": prefix,
+		},
+	}, &items)
+	if err != nil {
+		return port.TransactionDetail{}, fmt.Errorf("find transaction detail: %w", err)
+	}
+
+	var transaction entity.Transaction
+	found := false
+	postings := make([]entity.Posting, 0, len(items))
+
+	for _, item := range items {
+		switch {
+		case item.SK == prefix:
+			occurredAtValue, err := entity.ParseOccurredAt(item.OccurredAt)
+			if err != nil {
+				return port.TransactionDetail{}, fmt.Errorf("parse transaction occurred_at: %w", err)
+			}
+			createdAtValue, err := time.Parse(time.RFC3339Nano, item.CreatedAt)
+			if err != nil {
+				return port.TransactionDetail{}, fmt.Errorf("parse transaction created_at: %w", err)
+			}
+			var reversedAt *time.Time
+			if item.ReversedAt != nil {
+				parsed, err := time.Parse(time.RFC3339Nano, *item.ReversedAt)
+				if err != nil {
+					return port.TransactionDetail{}, fmt.Errorf("parse reversed_at: %w", err)
+				}
+				reversedAt = &parsed
+			}
+			reversedBy := ""
+			if item.ReversedByTransactionID != nil {
+				reversedBy = *item.ReversedByTransactionID
+			}
+			transaction = entity.Transaction{
+				ID:                      item.ID,
+				Description:             item.Description,
+				OccurredAt:              occurredAtValue,
+				CreatedAt:               createdAtValue,
+				ReversedAt:              reversedAt,
+				ReversedByTransactionID: reversedBy,
+			}
+			found = true
+		case strings.HasPrefix(item.SK, prefix+"#POSTING#"):
+			amount, err := valueobject.NewDecimal(item.Amount.String())
+			if err != nil {
+				return port.TransactionDetail{}, fmt.Errorf("parse posting amount: %w", err)
+			}
+			postings = append(postings, entity.Posting{
+				ID:            item.ID,
+				TransactionID: item.TransactionID,
+				AccountID:     item.AccountID,
+				Amount:        amount,
+			})
+		}
+	}
+
+	if !found {
+		return port.TransactionDetail{}, port.ErrTransactionNotFound
+	}
+
+	return port.TransactionDetail{Transaction: transaction, Postings: postings}, nil
+}

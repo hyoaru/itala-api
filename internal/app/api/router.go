@@ -18,6 +18,7 @@ func NewRouter(
 	categoryHandler handler.CategoryHandler,
 	accountHandler handler.AccountHandler,
 	transactionHandler handler.TransactionHandler,
+	ledgerHandler handler.LedgerHandler,
 ) http.Handler {
 	mux := chi.NewRouter()
 
@@ -77,9 +78,9 @@ func NewRouter(
 		})
 
 		r.Route("/transactions", func(r chi.Router) {
-			r.Post("/", transactionHandler.Create)
+			r.Post("/", ledgerHandler.Record)
 			r.Get("/", transactionHandler.List)
-			r.Get("/{id}", transactionHandler.Get)
+			r.Get("/{id}", ledgerHandler.Detail)
 			r.Put("/{id}", transactionHandler.Update)
 			r.Delete("/{id}", transactionHandler.Delete)
 		})

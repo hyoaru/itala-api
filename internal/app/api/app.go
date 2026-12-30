@@ -8,6 +8,7 @@ import (
 	account "github.com/hyoaru/itala-api/internal/features/account"
 	category "github.com/hyoaru/itala-api/internal/features/category"
 	identity "github.com/hyoaru/itala-api/internal/features/identity"
+	"github.com/hyoaru/itala-api/internal/features/ledger"
 	"github.com/hyoaru/itala-api/internal/features/transaction"
 	"github.com/hyoaru/itala-api/internal/shared/infrastructure/external/dynamodbclient"
 	"github.com/hyoaru/itala-api/internal/shared/infrastructure/idempotency"
@@ -24,6 +25,8 @@ func New() *App {
 	categoryRepository := category.NewDynamoDBCategoryRepository(dynamodbClient, dynamodbTableName)
 	accountRepository := account.NewDynamoDBAccountRepository(dynamodbClient, dynamodbTableName)
 	transactionRepository := transaction.NewDynamoDBTransactionRepository(dynamodbClient, dynamodbTableName, idempotencyStore)
+	ledgerTransactionRepository := ledger.NewDynamoDBTransactionRepository(dynamodbClient, dynamodbTableName)
+	ledgerUnitOfWork := ledger.NewDynamoDBLedgerUnitOfWork(dynamodbClient, dynamodbTableName)
 
 	categoryHandler := &handler.CategoryHandler{
 		CreateCategory: category.NewCreateCategory(categoryRepository),
@@ -46,8 +49,12 @@ func New() *App {
 		UpdateTransaction: transaction.NewUpdateTransaction(transactionRepository, categoryRepository, accountRepository),
 		DeleteTransaction: transaction.NewDeleteTransaction(transactionRepository, accountRepository),
 	}
+	ledgerHandler := &handler.LedgerHandler{
+		RecordTransaction: ledger.NewRecordTransaction(ledgerTransactionRepository, ledgerUnitOfWork, accountRepository),
+		GetTransaction:    ledger.NewGetTransaction(ledgerTransactionRepository),
+	}
 
-	router := NewRouter(identityProvider, *categoryHandler, *accountHandler, *transactionHandler)
+	router := NewRouter(identityProvider, *categoryHandler, *accountHandler, *transactionHandler, *ledgerHandler)
 
 	return &App{Handler: router}
 }

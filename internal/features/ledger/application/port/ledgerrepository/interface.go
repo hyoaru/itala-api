@@ -1,0 +1,21 @@
+package ledger
+
+import (
+	"context"
+	"time"
+
+	entity "github.com/hyoaru/itala-api/internal/features/ledger/domain/entity"
+)
+
+type TransactionRepository interface {
+	FindIdempotencyResult(ctx context.Context, keyHash string) (IdempotencyRecord, error)
+	FindOne(ctx context.Context, userID string, id string, occurredAt time.Time) (TransactionDetail, error)
+}
+
+type BalanceRepository interface {
+	FindOne(ctx context.Context, userID string, accountID string) (entity.Balance, error)
+}
+
+type LedgerUnitOfWork interface {
+	Commit(ctx context.Context, plan LedgerPlan) error
+}

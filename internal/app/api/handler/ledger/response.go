@@ -1,0 +1,40 @@
+package api
+
+import (
+	"errors"
+	"net/http"
+
+	res "github.com/hyoaru/itala-api/internal/app/api/response"
+	account "github.com/hyoaru/itala-api/internal/features/account"
+	"github.com/hyoaru/itala-api/internal/features/ledger"
+)
+
+func writeRecordTransactionError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ledger.ErrInvalidDescription),
+		errors.Is(err, ledger.ErrInvalidOccurredAt),
+		errors.Is(err, ledger.ErrInvalidPostingCount),
+		errors.Is(err, ledger.ErrInvalidPostingAccount),
+		errors.Is(err, ledger.ErrInvalidPostingAmount),
+		errors.Is(err, ledger.ErrInvalidPostingSum),
+		errors.Is(err, ledger.ErrInvalidIdempotencyKey),
+		errors.Is(err, account.ErrAccountNotFound),
+		errors.Is(err, account.ErrAccountDeleted):
+		res.WriteError(w, "INVALID_REQUEST", "invalid request body", http.StatusBadRequest)
+	case errors.Is(err, ledger.ErrIdempotencyMismatch), errors.Is(err, ledger.ErrConditionFailed):
+		res.WriteError(w, "RESOURCE_CONFLICT", "transaction conflict", http.StatusConflict)
+	default:
+		res.WriteError(w, "INTERNAL_SERVER_ERROR", "internal server error", http.StatusInternalServerError)
+	}
+}
+
+func writeDetailError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ledger.ErrInvalidOccurredAt):
+		res.WriteError(w, "INVALID_REQUEST", "occurred_at must be an ISO 8601 date-time", http.StatusBadRequest)
+	case errors.Is(err, ledger.ErrTransactionNotFound):
+		res.WriteError(w, "RESOURCE_NOT_FOUND", "transaction not found", http.StatusNotFound)
+	default:
+		res.WriteError(w, "INTERNAL_SERVER_ERROR", "internal server error", http.StatusInternalServerError)
+	}
+}

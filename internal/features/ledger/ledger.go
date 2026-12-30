@@ -1,0 +1,79 @@
+package ledger
+
+import (
+	account "github.com/hyoaru/itala-api/internal/features/account"
+	port "github.com/hyoaru/itala-api/internal/features/ledger/application/port/ledgerrepository"
+	ledgerusecase "github.com/hyoaru/itala-api/internal/features/ledger/application/usecase"
+	entity "github.com/hyoaru/itala-api/internal/features/ledger/domain/entity"
+	ledgerrepositoryadapter "github.com/hyoaru/itala-api/internal/features/ledger/infrastructure/adapter/ledgerrepository"
+	"github.com/hyoaru/itala-api/internal/shared/application/usecase"
+	"github.com/hyoaru/itala-api/internal/shared/infrastructure/external/dynamodbclient"
+)
+
+type Transaction = entity.Transaction
+type Posting = entity.Posting
+type Balance = entity.Balance
+type TransactionSummary = entity.TransactionSummary
+type AccountStatementEntry = entity.AccountStatementEntry
+type DisplayKind = entity.DisplayKind
+
+type TransactionRepository = port.TransactionRepository
+type BalanceRepository = port.BalanceRepository
+type LedgerUnitOfWork = port.LedgerUnitOfWork
+type IdempotencyRecord = port.IdempotencyRecord
+type LedgerPlan = port.LedgerPlan
+type TransactionDetail = port.TransactionDetail
+
+var (
+	ErrTransactionNotFound = port.ErrTransactionNotFound
+	ErrIdempotencyNotFound = port.ErrIdempotencyNotFound
+	ErrIdempotencyMismatch = port.ErrIdempotencyMismatch
+	ErrConditionFailed     = port.ErrConditionFailed
+	ErrBalanceNotFound     = port.ErrBalanceNotFound
+
+	ErrInvalidDescription    = entity.ErrInvalidDescription
+	ErrInvalidOccurredAt     = entity.ErrInvalidOccurredAt
+	ErrInvalidPostingCount   = entity.ErrInvalidPostingCount
+	ErrInvalidPostingAccount = entity.ErrInvalidPostingAccount
+	ErrInvalidPostingAmount  = entity.ErrInvalidPostingAmount
+	ErrInvalidPostingSum     = entity.ErrInvalidPostingSum
+	ErrInvalidIdempotencyKey = entity.ErrInvalidIdempotencyKey
+)
+
+func NewDynamoDBTransactionRepository(client dynamodbclient.DynamoDBClient, tableName string) TransactionRepository {
+	repository := ledgerrepositoryadapter.NewDynamoDBTransactionRepository(client, tableName)
+	return ledgerrepositoryadapter.NewDecoratedTransactionRepository(repository)
+}
+
+func NewDynamoDBBalanceRepository(client dynamodbclient.DynamoDBClient, tableName string) BalanceRepository {
+	repository := ledgerrepositoryadapter.NewDynamoDBBalanceRepository(client, tableName)
+	return ledgerrepositoryadapter.NewDecoratedBalanceRepository(repository)
+}
+
+func NewDynamoDBLedgerUnitOfWork(client dynamodbclient.DynamoDBClient, tableName string) LedgerUnitOfWork {
+	unitOfWork := ledgerrepositoryadapter.NewDynamoDBUnitOfWork(client, tableName)
+	return ledgerrepositoryadapter.NewDecoratedUnitOfWork(unitOfWork)
+}
+
+type (
+	RecordTransactionPosting  = ledgerusecase.RecordTransactionPosting
+	RecordTransactionRequest  = ledgerusecase.RecordTransactionRequest
+	RecordTransactionResponse = ledgerusecase.RecordTransactionResponse
+)
+
+func NewRecordTransaction(
+	transactionRepository TransactionRepository,
+	unitOfWork LedgerUnitOfWork,
+	accountRepository account.AccountRepository,
+) usecase.UseCase[RecordTransactionRequest, RecordTransactionResponse] {
+	return ledgerusecase.NewRecordTransaction(transactionRepository, unitOfWork, accountRepository)
+}
+
+type (
+	GetTransactionRequest  = ledgerusecase.GetTransactionRequest
+	GetTransactionResponse = ledgerusecase.GetTransactionResponse
+)
+
+func NewGetTransaction(transactionRepository TransactionRepository) usecase.UseCase[GetTransactionRequest, GetTransactionResponse] {
+	return ledgerusecase.NewGetTransaction(transactionRepository)
+}
