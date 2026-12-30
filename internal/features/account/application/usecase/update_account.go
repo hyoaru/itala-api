@@ -12,10 +12,11 @@ import (
 type UpdateAccountRequest struct {
 	UserID string
 	ID     string
-	Name   string
+	Name   *string
+	Icon   *string
 }
 
-type UpdateAccountResponse struct{}
+type UpdateAccountResponse entity.Account
 
 type UpdateAccount struct {
 	accountRepository accountrepository.AccountRepository
@@ -26,22 +27,45 @@ func NewUpdateAccount(accountRepository accountrepository.AccountRepository) *Up
 }
 
 func (u *UpdateAccount) Execute(ctx context.Context, request UpdateAccountRequest) (UpdateAccountResponse, error) {
-	_, err := u.accountRepository.FindOne(ctx, request.UserID, request.ID)
+	if request.Name == nil && request.Icon == nil {
+		return UpdateAccountResponse{}, entity.ErrInvalidAccountUpdate
+	}
+
+	var name string
+	if request.Name != nil {
+		name = strings.TrimSpace(*request.Name)
+		if name == "" {
+			return UpdateAccountResponse{}, entity.ErrInvalidAccountName
+		}
+	}
+
+	var icon entity.AccountIcon
+	if request.Icon != nil {
+		parsedIcon, err := entity.ParseAccountIcon(*request.Icon)
+		if err != nil {
+			return UpdateAccountResponse{}, err
+		}
+		icon = parsedIcon
+	}
+
+	current, err := u.accountRepository.FindOne(ctx, request.UserID, request.ID)
 	if err != nil {
 		return UpdateAccountResponse{}, err
 	}
 
-	now := time.Now().UTC()
-
-	account := entity.Account{
-		ID:        request.ID,
-		Name:      strings.TrimSpace(request.Name),
-		UpdatedAt: now,
+	if request.Name != nil {
+		current.Name = name
 	}
 
-	if err := u.accountRepository.Update(ctx, request.UserID, account); err != nil {
+	if request.Icon != nil {
+		current.Icon = icon
+	}
+
+	current.UpdatedAt = time.Now().UTC()
+
+	if err := u.accountRepository.Update(ctx, request.UserID, current); err != nil {
 		return UpdateAccountResponse{}, err
 	}
 
-	return UpdateAccountResponse{}, nil
+	return UpdateAccountResponse(current), nil
 }

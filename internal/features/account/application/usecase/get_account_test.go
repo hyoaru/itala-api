@@ -6,37 +6,28 @@ import (
 	"testing"
 	"time"
 
+	accountrepository "github.com/hyoaru/itala-api/internal/features/account/application/port/accountrepository"
 	entity "github.com/hyoaru/itala-api/internal/features/account/domain/entity"
-	valueobject "github.com/hyoaru/itala-api/internal/shared/domain/valueobject"
 )
 
 func TestGetAccount_Execute(t *testing.T) {
-	createdAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	balance, err := valueobject.NewDecimal("100")
-	if err != nil {
-		t.Fatalf("new decimal: %v", err)
-	}
-
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	account := entity.Account{
 		ID:        "account-1",
-		Name:      "Savings",
-		Balance:   balance,
-		CreatedAt: createdAt,
-		UpdatedAt: createdAt,
+		Name:      "Cash",
+		Type:      entity.AccountTypeAsset,
+		Icon:      entity.AccountIconCash,
+		CreatedAt: now,
+		UpdatedAt: now,
 	}
 
-	t.Run("success", func(t *testing.T) {
-		client := &fakeAccountRepository{
-			findOne: func(ctx context.Context, userID string, id string) (entity.Account, error) {
-				return account, nil
-			},
-		}
+	t.Run("returns account", func(t *testing.T) {
+		repository := newFakeAccountRepository()
+		repository.seedAccount("user-1", account)
 
-		useCase := NewGetAccount(client)
+		useCase := NewGetAccount(repository)
 
-		request := GetAccountRequest{UserID: "user-1", ID: "account-1"}
-
-		got, err := useCase.Execute(context.Background(), request)
+		got, err := useCase.Execute(context.Background(), GetAccountRequest{UserID: "user-1", ID: "account-1"})
 		if err != nil {
 			t.Fatalf("got %v, want %v", err, nil)
 		}
@@ -46,20 +37,40 @@ func TestGetAccount_Execute(t *testing.T) {
 		}
 	})
 
-	t.Run("repository error", func(t *testing.T) {
-		boom := errors.New("boom")
+	t.Run("missing account", func(t *testing.T) {
+		repository := newFakeAccountRepository()
+		useCase := NewGetAccount(repository)
 
-		client := &fakeAccountRepository{
-			findOne: func(ctx context.Context, userID string, id string) (entity.Account, error) {
-				return entity.Account{}, boom
-			},
+		_, err := useCase.Execute(context.Background(), GetAccountRequest{UserID: "user-1", ID: "missing"})
+
+		if !errors.Is(err, accountrepository.ErrAccountNotFound) {
+			t.Errorf("got %v, want %v", err, accountrepository.ErrAccountNotFound)
+		}
+	})
+
+	t.Run("deleted account hidden", func(t *testing.T) {
+		repository := newFakeAccountRepository()
+		repository.seedAccount("user-1", account)
+		if err := repository.Delete(context.Background(), "user-1", "account-1"); err != nil {
+			t.Fatalf("delete account: %v", err)
 		}
 
-		useCase := NewGetAccount(client)
+		useCase := NewGetAccount(repository)
 
-		request := GetAccountRequest{UserID: "user-1", ID: "account-1"}
+		_, err := useCase.Execute(context.Background(), GetAccountRequest{UserID: "user-1", ID: "account-1"})
 
-		got, err := useCase.Execute(context.Background(), request)
+		if !errors.Is(err, accountrepository.ErrAccountNotFound) {
+			t.Errorf("got %v, want %v", err, accountrepository.ErrAccountNotFound)
+		}
+	})
+
+	t.Run("repository error propagates", func(t *testing.T) {
+		boom := errors.New("boom")
+		repository := newFakeAccountRepository()
+		repository.findOneErr = boom
+		useCase := NewGetAccount(repository)
+
+		got, err := useCase.Execute(context.Background(), GetAccountRequest{UserID: "user-1", ID: "account-1"})
 
 		if !errors.Is(err, boom) {
 			t.Errorf("got %v, want %v", err, boom)
@@ -73,20 +84,19 @@ func TestGetAccount_Execute(t *testing.T) {
 	t.Run("writes expected request", func(t *testing.T) {
 		var capturedUserID string
 		var capturedID string
-
-		client := &fakeAccountRepository{
+		repository := &fakeAccountRepository{
 			findOne: func(ctx context.Context, userID string, id string) (entity.Account, error) {
 				capturedUserID = userID
 				capturedID = id
 				return entity.Account{}, nil
 			},
 		}
+		useCase := NewGetAccount(repository)
 
-		useCase := NewGetAccount(client)
-
-		request := GetAccountRequest{UserID: "user-1", ID: "account-1"}
-
-		_, _ = useCase.Execute(context.Background(), request)
+		_, err := useCase.Execute(context.Background(), GetAccountRequest{UserID: "user-1", ID: "account-1"})
+		if err != nil {
+			t.Fatalf("got %v, want %v", err, nil)
+		}
 
 		if capturedUserID != "user-1" {
 			t.Errorf("got %v, want %v", capturedUserID, "user-1")

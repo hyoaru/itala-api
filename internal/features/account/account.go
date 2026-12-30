@@ -1,28 +1,42 @@
 package account
 
 import (
+	"context"
+
 	accountrepositoryport "github.com/hyoaru/itala-api/internal/features/account/application/port/accountrepository"
 	accountusecase "github.com/hyoaru/itala-api/internal/features/account/application/usecase"
 	entity "github.com/hyoaru/itala-api/internal/features/account/domain/entity"
 	accountrepositoryadapter "github.com/hyoaru/itala-api/internal/features/account/infrastructure/adapter/accountrepository"
 	"github.com/hyoaru/itala-api/internal/shared/application/usecase"
+	"github.com/hyoaru/itala-api/internal/shared/domain/valueobject"
 	"github.com/hyoaru/itala-api/internal/shared/infrastructure/external/dynamodbclient"
-	"github.com/hyoaru/itala-api/internal/shared/infrastructure/idempotency"
 )
 
 type Account = entity.Account
+type AccountType = entity.AccountType
+type AccountIcon = entity.AccountIcon
 
 type AccountRepository = accountrepositoryport.AccountRepository
+
+type LegacyAccountRepository interface {
+	AccountRepository
+	AdjustBalance(ctx context.Context, userID string, accountID string, idempotencyKey string, delta valueobject.Decimal) error
+}
 
 var (
 	ErrAccountExists   = accountrepositoryport.ErrAccountExists
 	ErrAccountNotFound = accountrepositoryport.ErrAccountNotFound
 	ErrAccountDeleted  = accountrepositoryport.ErrAccountDeleted
+
+	ErrInvalidAccountName   = entity.ErrInvalidAccountName
+	ErrInvalidAccountType   = entity.ErrInvalidAccountType
+	ErrInvalidAccountIcon   = entity.ErrInvalidAccountIcon
+	ErrInvalidAccountUpdate = entity.ErrInvalidAccountUpdate
 )
 
-func NewDynamoDBAccountRepository(client dynamodbclient.DynamoDBClient, tableName string, idempotencyStore idempotency.IdempotencyStore) AccountRepository {
+func NewDynamoDBAccountRepository(client dynamodbclient.DynamoDBClient, tableName string) LegacyAccountRepository {
 	r := accountrepositoryadapter.NewDynamoDBAccountRepository(client, tableName)
-	return accountrepositoryadapter.NewDecoratedAccountRepository(r, idempotencyStore)
+	return accountrepositoryadapter.NewDecoratedAccountRepository(r)
 }
 
 type (

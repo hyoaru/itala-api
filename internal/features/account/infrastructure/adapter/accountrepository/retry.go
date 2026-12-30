@@ -48,29 +48,6 @@ func (r *RetryAccountRepository) backoff(attempt int8) time.Duration {
 	return delay
 }
 
-func (r *RetryAccountRepository) AdjustBalance(ctx context.Context, userID string, accountID string, idempotencyKey string, delta valueobject.Decimal) error {
-	var err error
-	for attempt := int8(0); attempt < r.maxAttempts; attempt++ {
-		if err = r.inner.AdjustBalance(ctx, userID, accountID, idempotencyKey, delta); err == nil {
-			return nil
-		}
-
-		if !isRetryable(err) {
-			return err
-		}
-
-		if attempt == r.maxAttempts-1 {
-			break
-		}
-
-		if err = sleep(ctx, r.backoff(attempt)); err != nil {
-			return err
-		}
-	}
-
-	return err
-}
-
 func (r *RetryAccountRepository) Create(ctx context.Context, userID string, account entity.Account) error {
 	var err error
 	for attempt := int8(0); attempt < r.maxAttempts; attempt++ {
@@ -177,6 +154,34 @@ func (r *RetryAccountRepository) Delete(ctx context.Context, userID string, id s
 	var err error
 	for attempt := int8(0); attempt < r.maxAttempts; attempt++ {
 		if err = r.inner.Delete(ctx, userID, id); err == nil {
+			return nil
+		}
+
+		if !isRetryable(err) {
+			return err
+		}
+
+		if attempt == r.maxAttempts-1 {
+			break
+		}
+
+		if err = sleep(ctx, r.backoff(attempt)); err != nil {
+			return err
+		}
+	}
+
+	return err
+}
+
+func (r *RetryAccountRepository) AdjustBalance(ctx context.Context, userID string, accountID string, idempotencyKey string, delta valueobject.Decimal) error {
+	inner, ok := r.inner.(adjustBalanceRepository)
+	if !ok {
+		return nil
+	}
+
+	var err error
+	for attempt := int8(0); attempt < r.maxAttempts; attempt++ {
+		if err = inner.AdjustBalance(ctx, userID, accountID, idempotencyKey, delta); err == nil {
 			return nil
 		}
 

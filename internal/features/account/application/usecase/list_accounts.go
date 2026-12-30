@@ -10,7 +10,6 @@ import (
 type ListAccountsRequest struct {
 	UserID string
 	Limit  int32
-	Name   *string
 	Cursor *string
 }
 
@@ -30,7 +29,6 @@ func NewListAccounts(accountRepository accountrepository.AccountRepository) *Lis
 func (u *ListAccounts) Execute(ctx context.Context, request ListAccountsRequest) (ListAccountsResponse, error) {
 	query := accountrepository.AccountQuery{
 		Limit:  request.Limit,
-		Name:   request.Name,
 		Cursor: request.Cursor,
 	}
 

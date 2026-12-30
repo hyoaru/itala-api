@@ -31,7 +31,7 @@ type (
 func NewCreateTransaction(
 	transactionRepository TransactionRepository,
 	categoryRepository category.CategoryRepository,
-	accountRepository account.AccountRepository,
+	accountRepository account.LegacyAccountRepository,
 ) usecase.UseCase[CreateTransactionRequest, CreateTransactionResponse] {
 	return transactionusecase.NewCreateTransaction(transactionRepository, categoryRepository, accountRepository)
 }
@@ -53,7 +53,7 @@ type (
 func NewUpdateTransaction(
 	transactionRepository TransactionRepository,
 	categoryRepository category.CategoryRepository,
-	accountRepository account.AccountRepository,
+	accountRepository account.LegacyAccountRepository,
 ) usecase.UseCase[UpdateTransactionRequest, UpdateTransactionResponse] {
 	return transactionusecase.NewUpdateTransaction(transactionRepository, categoryRepository, accountRepository)
 }
@@ -65,7 +65,7 @@ type (
 
 func NewDeleteTransaction(
 	transactionRepository TransactionRepository,
-	accountRepository account.AccountRepository,
+	accountRepository account.LegacyAccountRepository,
 ) usecase.UseCase[DeleteTransactionRequest, DeleteTransactionResponse] {
 	return transactionusecase.NewDeleteTransaction(transactionRepository, accountRepository)
 }

@@ -163,10 +163,20 @@ func (c *SDKDynamoDBClient) toTransactDelete(operation *TransactDelete) (types.T
 		return types.TransactWriteItem{}, err
 	}
 
+	var values map[string]types.AttributeValue
+	if len(operation.ExpressionAttributeValues) > 0 {
+		values, err = attributevalue.MarshalMap(operation.ExpressionAttributeValues)
+		if err != nil {
+			return types.TransactWriteItem{}, err
+		}
+	}
+
 	item := &types.Delete{
-		TableName:           aws.String(operation.TableName),
-		Key:                 key,
-		ConditionExpression: operation.ConditionExpression,
+		TableName:                 aws.String(operation.TableName),
+		Key:                       key,
+		ConditionExpression:       operation.ConditionExpression,
+		ExpressionAttributeNames:  operation.ExpressionAttributeNames,
+		ExpressionAttributeValues: values,
 	}
 
 	return types.TransactWriteItem{Delete: item}, nil
@@ -177,6 +187,7 @@ func (c *SDKDynamoDBClient) Query(ctx context.Context, input *QueryInput, output
 		TableName:                aws.String(input.TableName),
 		Limit:                    input.Limit,
 		ScanIndexForward:         input.ScanIndexForward,
+		ConsistentRead:           input.ConsistentRead,
 		KeyConditionExpression:   input.KeyConditionExpression,
 		IndexName:                input.IndexName,
 		FilterExpression:         input.FilterExpression,
@@ -227,8 +238,9 @@ func (c *SDKDynamoDBClient) GetItem(ctx context.Context, input *GetItemInput, ou
 	}
 
 	getItemOutput, err := c.client.GetItem(ctx, &dynamodb.GetItemInput{
-		TableName: aws.String(input.TableName),
-		Key:       parsedKey,
+		TableName:      aws.String(input.TableName),
+		Key:            parsedKey,
+		ConsistentRead: input.ConsistentRead,
 	})
 	if err != nil {
 		if _, ok := errors.AsType[*types.ResourceNotFoundException](err); ok {

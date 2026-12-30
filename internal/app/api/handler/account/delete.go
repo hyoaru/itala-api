@@ -22,6 +22,10 @@ func (h *AccountHandler) Delete(w http.ResponseWriter, r *http.Request) {
 			res.WriteError(w, "RESOURCE_NOT_FOUND", "account not found", http.StatusNotFound)
 			return
 		}
+		if errors.Is(err, account.ErrAccountDeleted) {
+			res.WriteError(w, "RESOURCE_CONFLICT", "account already deleted", http.StatusConflict)
+			return
+		}
 
 		res.WriteError(w, "INTERNAL_SERVER_ERROR", "internal server error", http.StatusInternalServerError)
 		return

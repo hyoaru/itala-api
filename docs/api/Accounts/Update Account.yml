@@ -4,7 +4,7 @@ info:
   seq: 3
 
 http:
-  method: PUT
+  method: PATCH
   url: "{{BASE_URL}}/accounts/:id"
   headers:
     - name: Authorization
@@ -15,7 +15,7 @@ http:
       type: path
   body:
     type: json
-    data: '{"name": "BPI Emergency"}'
+    data: '{"name": "BPI Emergency", "icon": "bank"}'
   auth: inherit
 
 settings:

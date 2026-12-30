@@ -9,13 +9,13 @@ import (
 
 	accountrepository "github.com/hyoaru/itala-api/internal/features/account/application/port/accountrepository"
 	entity "github.com/hyoaru/itala-api/internal/features/account/domain/entity"
-	"github.com/hyoaru/itala-api/internal/shared/domain/valueobject"
 )
 
 type CreateAccountRequest struct {
-	UserID          string
-	Name            string
-	TransactionType valueobject.TransactionType
+	UserID string
+	Name   string
+	Type   string
+	Icon   string
 }
 
 type CreateAccountResponse entity.Account
@@ -29,17 +29,29 @@ func NewCreateAccount(accountRepository accountrepository.AccountRepository) *Cr
 }
 
 func (u *CreateAccount) Execute(ctx context.Context, request CreateAccountRequest) (CreateAccountResponse, error) {
-	id := uuid.Must(uuid.NewV7())
-	now := time.Now().UTC()
-	balance, err := valueobject.NewDecimal("0")
+	name := strings.TrimSpace(request.Name)
+	if name == "" {
+		return CreateAccountResponse{}, entity.ErrInvalidAccountName
+	}
+
+	accountType, err := entity.ParseAccountType(request.Type)
 	if err != nil {
 		return CreateAccountResponse{}, err
 	}
 
+	icon, err := entity.ParseAccountIcon(request.Icon)
+	if err != nil {
+		return CreateAccountResponse{}, err
+	}
+
+	id := uuid.Must(uuid.NewV7())
+	now := time.Now().UTC()
+
 	account := entity.Account{
 		ID:        id.String(),
-		Name:      strings.TrimSpace(request.Name),
-		Balance:   balance,
+		Name:      name,
+		Type:      accountType,
+		Icon:      icon,
 		CreatedAt: now,
 		UpdatedAt: now,
 	}

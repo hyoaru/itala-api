@@ -3,82 +3,62 @@ package account
 import (
 	"context"
 	"errors"
-	"reflect"
 	"testing"
 	"time"
 
 	accountrepository "github.com/hyoaru/itala-api/internal/features/account/application/port/accountrepository"
 	entity "github.com/hyoaru/itala-api/internal/features/account/domain/entity"
-	valueobject "github.com/hyoaru/itala-api/internal/shared/domain/valueobject"
 )
 
 func TestListAccounts_Execute(t *testing.T) {
-	createdAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	balance, err := valueobject.NewDecimal("100")
-	if err != nil {
-		t.Fatalf("new decimal: %v", err)
-	}
-
-	account := entity.Account{
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	live := entity.Account{
 		ID:        "account-1",
-		Name:      "Savings",
-		Balance:   balance,
-		CreatedAt: createdAt,
-		UpdatedAt: createdAt,
+		Name:      "Cash",
+		Type:      entity.AccountTypeAsset,
+		Icon:      entity.AccountIconCash,
+		CreatedAt: now,
+		UpdatedAt: now,
 	}
-	nextCursor := "cursor-1"
+	deletedAt := now
+	deleted := entity.Account{
+		ID:        "account-2",
+		Name:      "Old",
+		Type:      entity.AccountTypeExpense,
+		CreatedAt: now,
+		UpdatedAt: now,
+		DeletedAt: &deletedAt,
+	}
 
-	t.Run("success", func(t *testing.T) {
-		client := &fakeAccountRepository{
-			find: func(
-				ctx context.Context,
-				userID string,
-				query accountrepository.AccountQuery,
-			) (accountrepository.AccountPage, error) {
-				return accountrepository.AccountPage{
-					Accounts:   []entity.Account{account},
-					NextCursor: &nextCursor,
-				}, nil
-			},
-		}
+	t.Run("returns live accounts", func(t *testing.T) {
+		repository := newFakeAccountRepository()
+		repository.seedAccount("user-1", live)
+		repository.seedAccount("user-1", deleted)
+		repository.seedAccount("user-2", entity.Account{ID: "other", Name: "Other", Type: entity.AccountTypeAsset})
 
-		useCase := NewListAccounts(client)
+		useCase := NewListAccounts(repository)
 
-		request := ListAccountsRequest{UserID: "user-1", Limit: 10}
-
-		got, err := useCase.Execute(context.Background(), request)
+		got, err := useCase.Execute(context.Background(), ListAccountsRequest{UserID: "user-1", Limit: 10})
 		if err != nil {
 			t.Fatalf("got %v, want %v", err, nil)
 		}
 
-		want := ListAccountsResponse{
-			Accounts:   []entity.Account{account},
-			NextCursor: &nextCursor,
+		if len(got.Accounts) != 1 {
+			t.Fatalf("got %d accounts, want %d", len(got.Accounts), 1)
 		}
 
-		if !reflect.DeepEqual(got, want) {
-			t.Errorf("got %v, want %v", got, want)
+		if got.Accounts[0].ID != "account-1" {
+			t.Errorf("got %v, want %v", got.Accounts[0].ID, "account-1")
 		}
 	})
 
-	t.Run("repository error", func(t *testing.T) {
+	t.Run("repository error propagates", func(t *testing.T) {
 		boom := errors.New("boom")
+		repository := newFakeAccountRepository()
+		repository.findErr = boom
+		useCase := NewListAccounts(repository)
 
-		client := &fakeAccountRepository{
-			find: func(
-				ctx context.Context,
-				userID string,
-				query accountrepository.AccountQuery,
-			) (accountrepository.AccountPage, error) {
-				return accountrepository.AccountPage{}, boom
-			},
-		}
-
-		useCase := NewListAccounts(client)
-
-		request := ListAccountsRequest{UserID: "user-1", Limit: 10}
-
-		got, err := useCase.Execute(context.Background(), request)
+		got, err := useCase.Execute(context.Background(), ListAccountsRequest{UserID: "user-1"})
 
 		if !errors.Is(err, boom) {
 			t.Errorf("got %v, want %v", err, boom)
@@ -92,27 +72,20 @@ func TestListAccounts_Execute(t *testing.T) {
 	t.Run("writes expected query", func(t *testing.T) {
 		var capturedUserID string
 		var capturedQuery accountrepository.AccountQuery
-
-		client := &fakeAccountRepository{
-			find: func(
-				ctx context.Context,
-				userID string,
-				query accountrepository.AccountQuery,
-			) (accountrepository.AccountPage, error) {
+		repository := &fakeAccountRepository{
+			find: func(ctx context.Context, userID string, query accountrepository.AccountQuery) (accountrepository.AccountPage, error) {
 				capturedUserID = userID
 				capturedQuery = query
 				return accountrepository.AccountPage{}, nil
 			},
 		}
-
-		useCase := NewListAccounts(client)
-
-		name := "Savings"
+		useCase := NewListAccounts(repository)
 		cursor := "cursor-1"
 
-		request := ListAccountsRequest{UserID: "user-1", Limit: 10, Name: &name, Cursor: &cursor}
-
-		_, _ = useCase.Execute(context.Background(), request)
+		_, err := useCase.Execute(context.Background(), ListAccountsRequest{UserID: "user-1", Limit: 10, Cursor: &cursor})
+		if err != nil {
+			t.Fatalf("got %v, want %v", err, nil)
+		}
 
 		if capturedUserID != "user-1" {
 			t.Errorf("got %v, want %v", capturedUserID, "user-1")
@@ -120,10 +93,6 @@ func TestListAccounts_Execute(t *testing.T) {
 
 		if capturedQuery.Limit != 10 {
 			t.Errorf("got %v, want %v", capturedQuery.Limit, 10)
-		}
-
-		if capturedQuery.Name == nil || *capturedQuery.Name != "Savings" {
-			t.Errorf("got %v, want %v", capturedQuery.Name, "Savings")
 		}
 
 		if capturedQuery.Cursor == nil || *capturedQuery.Cursor != "cursor-1" {

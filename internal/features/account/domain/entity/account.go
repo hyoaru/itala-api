@@ -1,16 +1,18 @@
 package account
 
 import (
+	"errors"
 	"time"
-
-	"github.com/hyoaru/itala-api/internal/shared/domain/valueobject"
 )
 
 type Account struct {
 	ID        string
 	Name      string
-	Balance   valueobject.Decimal
+	Type      AccountType
+	Icon      AccountIcon
 	DeletedAt *time.Time
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
+
+var ErrInvalidAccountUpdate = errors.New("invalid account update")

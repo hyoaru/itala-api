@@ -1,7 +1,6 @@
 package api
 
 import (
-	"errors"
 	"net/http"
 
 	req "github.com/hyoaru/itala-api/internal/app/api/request"
@@ -12,17 +11,15 @@ import (
 
 type createAccountRequest struct {
 	Name string `json:"name" validate:"required"`
-}
-
-type createAccountResponse struct {
-	ID string `json:"id"`
+	Type string `json:"type" validate:"required"`
+	Icon string `json:"icon"`
 }
 
 func (h *AccountHandler) Create(w http.ResponseWriter, r *http.Request) {
 	user := identity.UserFromContext(r.Context())
 
 	var request createAccountRequest
-	if err := req.DecodeJSON(r, &request); err != nil {
+	if err := req.DecodeJSONStrict(r, &request); err != nil {
 		res.WriteError(w, "INVALID_REQUEST", "invalid request body", http.StatusBadRequest)
 		return
 	}
@@ -30,18 +27,15 @@ func (h *AccountHandler) Create(w http.ResponseWriter, r *http.Request) {
 	useCaseRequest := account.CreateAccountRequest{
 		UserID: user.ID,
 		Name:   request.Name,
+		Type:   request.Type,
+		Icon:   request.Icon,
 	}
 
 	entity, err := h.CreateAccount.Execute(r.Context(), useCaseRequest)
 	if err != nil {
-		if errors.Is(err, account.ErrAccountExists) {
-			res.WriteError(w, "RESOURCE_CONFLICT", "account already exists", http.StatusConflict)
-			return
-		}
-
-		res.WriteError(w, "INTERNAL_SERVER_ERROR", "internal server error", http.StatusInternalServerError)
+		writeAccountError(w, err)
 		return
 	}
 
-	res.WriteJSON(w, http.StatusCreated, createAccountResponse{ID: entity.ID})
+	res.WriteJSON(w, http.StatusCreated, newAccountResponse(account.Account(entity)))
 }

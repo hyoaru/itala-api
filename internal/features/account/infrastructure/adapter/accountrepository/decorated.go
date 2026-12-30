@@ -7,17 +7,15 @@ import (
 	port "github.com/hyoaru/itala-api/internal/features/account/application/port/accountrepository"
 	entity "github.com/hyoaru/itala-api/internal/features/account/domain/entity"
 	valueobject "github.com/hyoaru/itala-api/internal/shared/domain/valueobject"
-	"github.com/hyoaru/itala-api/internal/shared/infrastructure/idempotency"
 )
 
 type DecoratedAccountRepository struct {
 	inner port.AccountRepository
 }
 
-func NewDecoratedAccountRepository(inner port.AccountRepository, idempotencyStore idempotency.IdempotencyStore) *DecoratedAccountRepository {
+func NewDecoratedAccountRepository(inner port.AccountRepository) *DecoratedAccountRepository {
 	logging := NewLoggingAccountRepository(inner)
-	idempotency := NewIdempotencyAccountRepository(logging, idempotencyStore)
-	retry := NewRetryAccountRepository(idempotency, 5, 100*time.Millisecond, 2*time.Second)
+	retry := NewRetryAccountRepository(logging, 5, 100*time.Millisecond, 2*time.Second)
 	return &DecoratedAccountRepository{inner: retry}
 }
 
@@ -42,5 +40,10 @@ func (c *DecoratedAccountRepository) Delete(ctx context.Context, userID string, 
 }
 
 func (c *DecoratedAccountRepository) AdjustBalance(ctx context.Context, userID string, accountID string, idempotencyKey string, delta valueobject.Decimal) error {
-	return c.inner.AdjustBalance(ctx, userID, accountID, idempotencyKey, delta)
+	inner, ok := c.inner.(adjustBalanceRepository)
+	if !ok {
+		return nil
+	}
+
+	return inner.AdjustBalance(ctx, userID, accountID, idempotencyKey, delta)
 }

@@ -18,12 +18,12 @@ type DeleteTransactionResponse struct{}
 
 type DeleteTransaction struct {
 	transactionRepository transactionrepository.TransactionRepository
-	accountRepository     account.AccountRepository
+	accountRepository     account.LegacyAccountRepository
 }
 
 func NewDeleteTransaction(
 	transactionRepository transactionrepository.TransactionRepository,
-	accountRepository account.AccountRepository,
+	accountRepository account.LegacyAccountRepository,
 ) *DeleteTransaction {
 	return &DeleteTransaction{
 		transactionRepository: transactionRepository,

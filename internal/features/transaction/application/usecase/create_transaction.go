@@ -28,13 +28,13 @@ type CreateTransactionResponse entity.Transaction
 type CreateTransaction struct {
 	transactionRepository transactionrepository.TransactionRepository
 	categoryRepository    category.CategoryRepository
-	accountRepository     account.AccountRepository
+	accountRepository     account.LegacyAccountRepository
 }
 
 func NewCreateTransaction(
 	transactionRepository transactionrepository.TransactionRepository,
 	categoryRepository category.CategoryRepository,
-	accountRepository account.AccountRepository,
+	accountRepository account.LegacyAccountRepository,
 ) *CreateTransaction {
 	return &CreateTransaction{
 		transactionRepository: transactionRepository,

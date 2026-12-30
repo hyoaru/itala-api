@@ -84,9 +84,14 @@ func (c *LoggingAccountRepository) Delete(ctx context.Context, userID string, id
 }
 
 func (c *LoggingAccountRepository) AdjustBalance(ctx context.Context, userID string, accountID string, idempotencyKey string, delta valueobject.Decimal) error {
+	inner, ok := c.inner.(adjustBalanceRepository)
+	if !ok {
+		return nil
+	}
+
 	logger.Debug("Adjusting account balance", "id", accountID, "delta", delta.String())
 
-	if err := c.inner.AdjustBalance(ctx, userID, accountID, idempotencyKey, delta); err != nil {
+	if err := inner.AdjustBalance(ctx, userID, accountID, idempotencyKey, delta); err != nil {
 		logger.Warn("Failed to adjust account balance", "error", err)
 		return err
 	}

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
 	port "github.com/hyoaru/itala-api/internal/features/account/application/port/accountrepository"
 	entity "github.com/hyoaru/itala-api/internal/features/account/domain/entity"
 	"github.com/hyoaru/itala-api/internal/shared/domain/valueobject"
@@ -27,18 +26,24 @@ func NewDynamoDBAccountRepository(client dynamodbclient.DynamoDBClient, tableNam
 }
 
 type findAccountItem struct {
-	ID        string                `dynamodbav:"id"`
-	Name      string                `dynamodbav:"name"`
-	Balance   attributevalue.Number `dynamodbav:"balance"`
-	DeletedAt *string               `dynamodbav:"deleted_at"`
-	CreatedAt string                `dynamodbav:"created_at"`
-	UpdatedAt string                `dynamodbav:"updated_at"`
+	ID        string  `dynamodbav:"id"`
+	Name      string  `dynamodbav:"name"`
+	Type      string  `dynamodbav:"type"`
+	Icon      string  `dynamodbav:"icon"`
+	DeletedAt *string `dynamodbav:"deleted_at"`
+	CreatedAt string  `dynamodbav:"created_at"`
+	UpdatedAt string  `dynamodbav:"updated_at"`
 }
 
 func (i findAccountItem) toDomain() (entity.Account, error) {
-	balance, err := valueobject.NewDecimal(i.Balance.String())
+	accountType, err := entity.ParseAccountType(i.Type)
 	if err != nil {
-		return entity.Account{}, fmt.Errorf("parse balance: %w", err)
+		return entity.Account{}, fmt.Errorf("parse type: %w", err)
+	}
+
+	icon, err := entity.ParseAccountIcon(i.Icon)
+	if err != nil {
+		return entity.Account{}, fmt.Errorf("parse icon: %w", err)
 	}
 
 	createdAt, err := time.Parse(time.RFC3339Nano, i.CreatedAt)
@@ -60,40 +65,46 @@ func (i findAccountItem) toDomain() (entity.Account, error) {
 		deletedAt = &parsed
 	}
 
-	account := entity.Account{
+	return entity.Account{
 		ID:        i.ID,
 		Name:      i.Name,
-		Balance:   balance,
+		Type:      accountType,
+		Icon:      icon,
 		DeletedAt: deletedAt,
 		CreatedAt: createdAt,
 		UpdatedAt: updatedAt,
-	}
-
-	return account, nil
+	}, nil
 }
 
 func (r *DynamoDBAccountRepository) Create(ctx context.Context, userID string, account entity.Account) error {
+	pk := fmt.Sprintf("USER#%s", userID)
+	accountItem := map[string]any{
+		"PK":         pk,
+		"SK":         fmt.Sprintf("ACCOUNT#%s", account.ID),
+		"id":         account.ID,
+		"name":       account.Name,
+		"type":       string(account.Type),
+		"created_at": account.CreatedAt.Format(time.RFC3339Nano),
+		"updated_at": account.UpdatedAt.Format(time.RFC3339Nano),
+	}
+	if account.Icon != "" {
+		accountItem["icon"] = string(account.Icon)
+	}
+
 	transactItems := []dynamodbclient.TransactWriteItem{
 		{
 			Put: &dynamodbclient.TransactPut{
-				TableName: r.tableName,
-				Item: map[string]any{
-					"PK":         fmt.Sprintf("USER#%s", userID),
-					"SK":         fmt.Sprintf("ACCOUNT#%s", account.ID),
-					"id":         account.ID,
-					"name":       account.Name,
-					"balance":    dynamodbclient.Decimal(account.Balance),
-					"created_at": account.CreatedAt.Format(time.RFC3339Nano),
-					"updated_at": account.UpdatedAt.Format(time.RFC3339Nano),
-				},
+				TableName:           r.tableName,
+				Item:                accountItem,
+				ConditionExpression: aws.String("attribute_not_exists(PK)"),
 			},
 		},
 		{
 			Put: &dynamodbclient.TransactPut{
 				TableName: r.tableName,
 				Item: map[string]any{
-					"PK":         fmt.Sprintf("USER#%s", userID),
-					"SK":         fmt.Sprintf("ACCOUNT_NAME#%s", account.Name),
+					"PK":         pk,
+					"SK":         fmt.Sprintf("ACCOUNT_NAME#%s", entity.NormalizeName(account.Name)),
 					"account_id": account.ID,
 				},
 				ConditionExpression: aws.String("attribute_not_exists(PK)"),
@@ -101,8 +112,7 @@ func (r *DynamoDBAccountRepository) Create(ctx context.Context, userID string, a
 		},
 	}
 
-	err := r.client.TransactWriteItems(ctx, &dynamodbclient.TransactWriteItemsInput{TransactItems: transactItems})
-	if err != nil {
+	if err := r.client.TransactWriteItems(ctx, &dynamodbclient.TransactWriteItemsInput{TransactItems: transactItems}); err != nil {
 		if errors.Is(err, dynamodbclient.ErrConditionFailed) {
 			return port.ErrAccountExists
 		}
@@ -114,46 +124,34 @@ func (r *DynamoDBAccountRepository) Create(ctx context.Context, userID string, a
 }
 
 func (r *DynamoDBAccountRepository) Find(ctx context.Context, userID string, query port.AccountQuery) (port.AccountPage, error) {
-	conditionExpression := "PK = :pk AND begins_with(SK, :sk)"
-	expressionValues := map[string]any{":pk": fmt.Sprintf("USER#%s", userID), ":sk": "ACCOUNT#"}
-
-	var filters []string
-	expressionNames := map[string]string{}
-	filters = append(filters, "(attribute_not_exists(deleted_at) OR attribute_type(deleted_at, :nullType))")
-	expressionValues[":nullType"] = "NULL"
-	if query.Name != nil {
-		filters = append(filters, "#name = :name")
-		expressionNames["#name"] = "name"
-		expressionValues[":name"] = *query.Name
+	queryInput := &dynamodbclient.QueryInput{
+		TableName:              r.tableName,
+		ConsistentRead:         aws.Bool(true),
+		ScanIndexForward:       aws.Bool(true),
+		KeyConditionExpression: aws.String("PK = :pk AND begins_with(SK, :sk)"),
+		FilterExpression:       aws.String("attribute_not_exists(deleted_at)"),
+		ExpressionAttributeValues: map[string]any{
+			":pk": fmt.Sprintf("USER#%s", userID),
+			":sk": "ACCOUNT#",
+		},
 	}
-	filterExpression := strings.Join(filters, " AND ")
 
-	var startKey map[string]any
+	if query.Limit > 0 {
+		queryInput.Limit = aws.Int32(query.Limit)
+	}
+
 	if query.Cursor != nil {
 		decodedCursor, err := base64.RawURLEncoding.DecodeString(*query.Cursor)
 		if err != nil {
 			return port.AccountPage{}, fmt.Errorf("decode cursor: %w", err)
 		}
+
+		var startKey map[string]any
 		if err := json.Unmarshal(decodedCursor, &startKey); err != nil {
 			return port.AccountPage{}, fmt.Errorf("unmarshal start key: %w", err)
 		}
-	}
 
-	queryInput := &dynamodbclient.QueryInput{
-		TableName:                 r.tableName,
-		Limit:                     aws.Int32(query.Limit),
-		ScanIndexForward:          aws.Bool(true),
-		KeyConditionExpression:    aws.String(conditionExpression),
-		ExpressionAttributeValues: expressionValues,
-		ExclusiveStartKey:         startKey,
-	}
-
-	if filterExpression != "" {
-		queryInput.FilterExpression = aws.String(filterExpression)
-	}
-
-	if len(expressionNames) > 0 {
-		queryInput.ExpressionAttributeNames = expressionNames
+		queryInput.ExclusiveStartKey = startKey
 	}
 
 	var queryItems []findAccountItem
@@ -164,15 +162,19 @@ func (r *DynamoDBAccountRepository) Find(ctx context.Context, userID string, que
 
 	accounts := make([]entity.Account, 0, len(queryItems))
 	for _, item := range queryItems {
+		if item.DeletedAt != nil {
+			continue
+		}
+
 		account, err := item.toDomain()
 		if err != nil {
-			return port.AccountPage{}, err
+			return port.AccountPage{}, fmt.Errorf("parse account: %w", err)
 		}
 		accounts = append(accounts, account)
 	}
 
 	if metadata.LastEvaluatedKey == nil {
-		return port.AccountPage{Accounts: accounts, NextCursor: nil}, nil
+		return port.AccountPage{Accounts: accounts}, nil
 	}
 
 	encodedNextCursor, err := json.Marshal(metadata.LastEvaluatedKey)
@@ -184,25 +186,42 @@ func (r *DynamoDBAccountRepository) Find(ctx context.Context, userID string, que
 	return port.AccountPage{Accounts: accounts, NextCursor: &nextCursor}, nil
 }
 
-func (r *DynamoDBAccountRepository) FindOne(ctx context.Context, userID string, id string) (entity.Account, error) {
-	key := map[string]any{"PK": fmt.Sprintf("USER#%s", userID), "SK": fmt.Sprintf("ACCOUNT#%s", id)}
+func (r *DynamoDBAccountRepository) findItem(ctx context.Context, userID string, id string) (findAccountItem, error) {
+	key := map[string]any{
+		"PK": fmt.Sprintf("USER#%s", userID),
+		"SK": fmt.Sprintf("ACCOUNT#%s", id),
+	}
 
-	var findItem findAccountItem
-	if err := r.client.GetItem(ctx, &dynamodbclient.GetItemInput{TableName: r.tableName, Key: key}, &findItem); err != nil {
+	var item findAccountItem
+	err := r.client.GetItem(ctx, &dynamodbclient.GetItemInput{
+		TableName:      r.tableName,
+		Key:            key,
+		ConsistentRead: aws.Bool(true),
+	}, &item)
+	if err != nil {
 		if errors.Is(err, dynamodbclient.ErrItemNotFound) {
-			return entity.Account{}, port.ErrAccountNotFound
+			return findAccountItem{}, port.ErrAccountNotFound
 		}
 
-		return entity.Account{}, fmt.Errorf("find account: %w", err)
+		return findAccountItem{}, fmt.Errorf("find account: %w", err)
 	}
 
-	account, err := findItem.toDomain()
+	return item, nil
+}
+
+func (r *DynamoDBAccountRepository) FindOne(ctx context.Context, userID string, id string) (entity.Account, error) {
+	item, err := r.findItem(ctx, userID, id)
+	if err != nil {
+		return entity.Account{}, err
+	}
+
+	if item.DeletedAt != nil {
+		return entity.Account{}, port.ErrAccountNotFound
+	}
+
+	account, err := item.toDomain()
 	if err != nil {
 		return entity.Account{}, fmt.Errorf("parse account: %w", err)
-	}
-
-	if account.DeletedAt != nil {
-		return entity.Account{}, port.ErrAccountNotFound
 	}
 
 	return account, nil
@@ -211,84 +230,92 @@ func (r *DynamoDBAccountRepository) FindOne(ctx context.Context, userID string, 
 func (r *DynamoDBAccountRepository) Update(ctx context.Context, userID string, account entity.Account) error {
 	current, err := r.FindOne(ctx, userID, account.ID)
 	if err != nil {
-		return fmt.Errorf("get current account: %w", err)
+		return err
 	}
 
 	pk := fmt.Sprintf("USER#%s", userID)
-	accountSK := fmt.Sprintf("ACCOUNT#%s", account.ID)
-	oldUpdatedAt := current.UpdatedAt.Format(time.RFC3339Nano)
-	updatedAt := account.UpdatedAt.Format(time.RFC3339Nano)
-	currentKey := map[string]any{"PK": pk, "SK": accountSK}
-
-	if current.Name == account.Name {
-		condition := "updated_at = :old_updated_at"
-		expression := "SET updated_at = :updated_at"
-		expressionValues := map[string]any{
-			":updated_at":     updatedAt,
-			":old_updated_at": oldUpdatedAt,
-		}
-
-		if err := r.client.UpdateItem(ctx, &dynamodbclient.UpdateItemInput{
-			TableName:                 r.tableName,
-			Key:                       currentKey,
-			ConditionExpression:       &condition,
-			UpdateExpression:          expression,
-			ExpressionAttributeValues: expressionValues,
-		}); err != nil {
-			if errors.Is(err, dynamodbclient.ErrConditionFailed) {
-				return port.ErrConcurrentModification
-			}
-
-			return fmt.Errorf("update account: %w", err)
-		}
-		return nil
+	updatedAt := account.UpdatedAt
+	if updatedAt.IsZero() {
+		updatedAt = time.Now().UTC()
 	}
 
-	updateCondition := "updated_at = :old_updated_at"
-	deleteCondition := "attribute_exists(PK)"
-	putCondition := "attribute_not_exists(PK)"
+	setClauses := []string{"updated_at = :updated_at"}
+	removeClauses := []string{}
+	expressionNames := map[string]string{}
+	expressionValues := map[string]any{
+		":updated_at":     updatedAt.Format(time.RFC3339Nano),
+		":old_updated_at": current.UpdatedAt.Format(time.RFC3339Nano),
+	}
+
+	if account.Name != current.Name {
+		setClauses = append(setClauses, "#name = :name")
+		expressionNames["#name"] = "name"
+		expressionValues[":name"] = account.Name
+	}
+
+	if account.Icon != current.Icon {
+		expressionNames["#icon"] = "icon"
+		if account.Icon == "" {
+			removeClauses = append(removeClauses, "#icon")
+		} else {
+			setClauses = append(setClauses, "#icon = :icon")
+			expressionValues[":icon"] = string(account.Icon)
+		}
+	}
+
+	updateExpression := "SET " + strings.Join(setClauses, ", ")
+	if len(removeClauses) > 0 {
+		updateExpression += " REMOVE " + strings.Join(removeClauses, ", ")
+	}
+
+	conditionExpression := "attribute_exists(PK) AND attribute_not_exists(deleted_at) AND updated_at = :old_updated_at"
+
 	transactItems := []dynamodbclient.TransactWriteItem{
 		{
 			Update: &dynamodbclient.TransactUpdate{
-				TableName:                r.tableName,
-				Key:                      currentKey,
-				UpdateExpression:         "SET #name = :name, updated_at = :updated_at",
-				ConditionExpression:      &updateCondition,
-				ExpressionAttributeNames: map[string]string{"#name": "name"},
-				ExpressionAttributeValues: map[string]any{
-					":name":           account.Name,
-					":updated_at":     updatedAt,
-					":old_updated_at": oldUpdatedAt,
-				},
-			},
-		},
-		{
-			Delete: &dynamodbclient.TransactDelete{
-				TableName: r.tableName,
-				Key: map[string]any{
-					"PK": pk,
-					"SK": fmt.Sprintf("ACCOUNT_NAME#%s", current.Name),
-				},
-				ConditionExpression: &deleteCondition,
-			},
-		},
-		{
-			Put: &dynamodbclient.TransactPut{
-				TableName: r.tableName,
-				Item: map[string]any{
-					"PK":         pk,
-					"SK":         fmt.Sprintf("ACCOUNT_NAME#%s", account.Name),
-					"account_id": account.ID,
-				},
-				ConditionExpression: &putCondition,
+				TableName:                 r.tableName,
+				Key:                       map[string]any{"PK": pk, "SK": fmt.Sprintf("ACCOUNT#%s", account.ID)},
+				UpdateExpression:          updateExpression,
+				ConditionExpression:       aws.String(conditionExpression),
+				ExpressionAttributeNames:  expressionNames,
+				ExpressionAttributeValues: expressionValues,
 			},
 		},
 	}
 
-	err = r.client.TransactWriteItems(ctx, &dynamodbclient.TransactWriteItemsInput{TransactItems: transactItems})
-	if err != nil {
+	lockMoved := entity.NormalizeName(current.Name) != entity.NormalizeName(account.Name)
+	if lockMoved {
+		transactItems = append(transactItems,
+			dynamodbclient.TransactWriteItem{
+				Delete: &dynamodbclient.TransactDelete{
+					TableName:           r.tableName,
+					Key:                 map[string]any{"PK": pk, "SK": fmt.Sprintf("ACCOUNT_NAME#%s", entity.NormalizeName(current.Name))},
+					ConditionExpression: aws.String("account_id = :account_id"),
+					ExpressionAttributeValues: map[string]any{
+						":account_id": account.ID,
+					},
+				},
+			},
+			dynamodbclient.TransactWriteItem{
+				Put: &dynamodbclient.TransactPut{
+					TableName: r.tableName,
+					Item: map[string]any{
+						"PK":         pk,
+						"SK":         fmt.Sprintf("ACCOUNT_NAME#%s", entity.NormalizeName(account.Name)),
+						"account_id": account.ID,
+					},
+					ConditionExpression: aws.String("attribute_not_exists(PK)"),
+				},
+			},
+		)
+	}
+
+	if err := r.client.TransactWriteItems(ctx, &dynamodbclient.TransactWriteItemsInput{TransactItems: transactItems}); err != nil {
 		if errors.Is(err, dynamodbclient.ErrConditionFailed) {
-			return port.ErrAccountExists
+			if lockMoved {
+				return port.ErrAccountExists
+			}
+			return port.ErrConcurrentModification
 		}
 
 		return fmt.Errorf("update account: %w", err)
@@ -298,9 +325,18 @@ func (r *DynamoDBAccountRepository) Update(ctx context.Context, userID string, a
 }
 
 func (r *DynamoDBAccountRepository) Delete(ctx context.Context, userID string, id string) error {
-	current, err := r.FindOne(ctx, userID, id)
+	item, err := r.findItem(ctx, userID, id)
 	if err != nil {
 		return err
+	}
+
+	if item.DeletedAt != nil {
+		return port.ErrAccountDeleted
+	}
+
+	accountID := item.ID
+	if accountID == "" {
+		accountID = id
 	}
 
 	pk := fmt.Sprintf("USER#%s", userID)
@@ -309,13 +345,10 @@ func (r *DynamoDBAccountRepository) Delete(ctx context.Context, userID string, i
 	transactItems := []dynamodbclient.TransactWriteItem{
 		{
 			Update: &dynamodbclient.TransactUpdate{
-				TableName: r.tableName,
-				Key: map[string]any{
-					"PK": pk,
-					"SK": fmt.Sprintf("ACCOUNT#%s", id),
-				},
+				TableName:           r.tableName,
+				Key:                 map[string]any{"PK": pk, "SK": fmt.Sprintf("ACCOUNT#%s", id)},
 				UpdateExpression:    "SET deleted_at = :deleted_at, updated_at = :updated_at",
-				ConditionExpression: aws.String("attribute_exists(PK)"),
+				ConditionExpression: aws.String("attribute_exists(PK) AND attribute_not_exists(deleted_at)"),
 				ExpressionAttributeValues: map[string]any{
 					":deleted_at": now,
 					":updated_at": now,
@@ -324,19 +357,19 @@ func (r *DynamoDBAccountRepository) Delete(ctx context.Context, userID string, i
 		},
 		{
 			Delete: &dynamodbclient.TransactDelete{
-				TableName: r.tableName,
-				Key: map[string]any{
-					"PK": pk,
-					"SK": fmt.Sprintf("ACCOUNT_NAME#%s", current.Name),
+				TableName:           r.tableName,
+				Key:                 map[string]any{"PK": pk, "SK": fmt.Sprintf("ACCOUNT_NAME#%s", entity.NormalizeName(item.Name))},
+				ConditionExpression: aws.String("account_id = :account_id"),
+				ExpressionAttributeValues: map[string]any{
+					":account_id": accountID,
 				},
 			},
 		},
 	}
 
-	err = r.client.TransactWriteItems(ctx, &dynamodbclient.TransactWriteItemsInput{TransactItems: transactItems})
-	if err != nil {
+	if err := r.client.TransactWriteItems(ctx, &dynamodbclient.TransactWriteItemsInput{TransactItems: transactItems}); err != nil {
 		if errors.Is(err, dynamodbclient.ErrConditionFailed) {
-			return port.ErrAccountNotFound
+			return port.ErrAccountDeleted
 		}
 
 		return fmt.Errorf("delete account: %w", err)
@@ -346,27 +379,23 @@ func (r *DynamoDBAccountRepository) Delete(ctx context.Context, userID string, i
 }
 
 func (r *DynamoDBAccountRepository) AdjustBalance(ctx context.Context, userID string, accountID string, idempotencyKey string, delta valueobject.Decimal) error {
-	key := map[string]any{"PK": fmt.Sprintf("USER#%s", userID), "SK": fmt.Sprintf("ACCOUNT#%s", accountID)}
-	expression := "SET balance = balance + :delta, updated_at = :updated_at"
-	condition := "attribute_exists(PK)"
-	expressionValues := map[string]any{
-		":delta":      dynamodbclient.Decimal(delta),
-		":updated_at": time.Now().UTC().Format(time.RFC3339Nano),
+	key := map[string]any{
+		"PK": fmt.Sprintf("USER#%s", userID),
+		"SK": fmt.Sprintf("BALANCE#%s", accountID),
 	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
 
 	err := r.client.UpdateItem(ctx, &dynamodbclient.UpdateItemInput{
-		TableName:                 r.tableName,
-		Key:                       key,
-		UpdateExpression:          expression,
-		ConditionExpression:       aws.String(condition),
-		ExpressionAttributeValues: expressionValues,
+		TableName:        r.tableName,
+		Key:              key,
+		UpdateExpression: "SET updated_at = if_not_exists(updated_at, :updated_at) ADD balance :delta",
+		ExpressionAttributeValues: map[string]any{
+			":delta":      dynamodbclient.Decimal(delta),
+			":updated_at": now,
+		},
 	})
 	if err != nil {
-		if errors.Is(err, dynamodbclient.ErrConditionFailed) {
-			return port.ErrAccountNotFound
-		}
-
-		return fmt.Errorf("adjust account balance: %w", err)
+		return fmt.Errorf("adjust balance: %w", err)
 	}
 
 	return nil

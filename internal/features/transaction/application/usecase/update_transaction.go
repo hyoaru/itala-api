@@ -29,13 +29,13 @@ type UpdateTransactionResponse struct{}
 type UpdateTransaction struct {
 	transactionRepository transactionrepository.TransactionRepository
 	categoryRepository    category.CategoryRepository
-	accountRepository     account.AccountRepository
+	accountRepository     account.LegacyAccountRepository
 }
 
 func NewUpdateTransaction(
 	transactionRepository transactionrepository.TransactionRepository,
 	categoryRepository category.CategoryRepository,
-	accountRepository account.AccountRepository,
+	accountRepository account.LegacyAccountRepository,
 ) *UpdateTransaction {
 	return &UpdateTransaction{
 		transactionRepository: transactionRepository,

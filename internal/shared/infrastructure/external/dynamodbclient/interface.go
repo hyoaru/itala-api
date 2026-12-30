@@ -11,8 +11,9 @@ type PutItemInput struct {
 }
 
 type GetItemInput struct {
-	TableName string
-	Key       map[string]any
+	TableName      string
+	Key            map[string]any
+	ConsistentRead *bool
 }
 
 type QueryInput struct {
@@ -20,6 +21,7 @@ type QueryInput struct {
 	IndexName                 *string
 	Limit                     *int32
 	ScanIndexForward          *bool
+	ConsistentRead            *bool
 	KeyConditionExpression    *string
 	FilterExpression          *string
 	ExpressionAttributeNames  map[string]string
@@ -68,9 +70,11 @@ type TransactUpdate struct {
 }
 
 type TransactDelete struct {
-	TableName           string
-	Key                 map[string]any
-	ConditionExpression *string
+	TableName                 string
+	Key                       map[string]any
+	ConditionExpression       *string
+	ExpressionAttributeNames  map[string]string
+	ExpressionAttributeValues map[string]any
 }
 
 type TransactWriteItem struct {

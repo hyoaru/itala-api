@@ -22,7 +22,7 @@ func New() *App {
 
 	identityProvider := identity.NewCognitoIdentityProvider(os.Getenv("AWS_REGION"), os.Getenv("COGNITO_USER_POOL_ID"))
 	categoryRepository := category.NewDynamoDBCategoryRepository(dynamodbClient, dynamodbTableName)
-	accountRepository := account.NewDynamoDBAccountRepository(dynamodbClient, dynamodbTableName, idempotencyStore)
+	accountRepository := account.NewDynamoDBAccountRepository(dynamodbClient, dynamodbTableName)
 	transactionRepository := transaction.NewDynamoDBTransactionRepository(dynamodbClient, dynamodbTableName, idempotencyStore)
 
 	categoryHandler := &handler.CategoryHandler{
