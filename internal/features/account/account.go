@@ -17,6 +17,8 @@ type AccountType = entity.AccountType
 type AccountIcon = entity.AccountIcon
 
 type AccountRepository = accountrepositoryport.AccountRepository
+type AccountQuery = accountrepositoryport.AccountQuery
+type AccountPage = accountrepositoryport.AccountPage
 
 type LegacyAccountRepository interface {
 	AccountRepository

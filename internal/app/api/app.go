@@ -26,6 +26,7 @@ func New() *App {
 	accountRepository := account.NewDynamoDBAccountRepository(dynamodbClient, dynamodbTableName)
 	transactionRepository := transaction.NewDynamoDBTransactionRepository(dynamodbClient, dynamodbTableName, idempotencyStore)
 	ledgerTransactionRepository := ledger.NewDynamoDBTransactionRepository(dynamodbClient, dynamodbTableName)
+	ledgerBalanceRepository := ledger.NewDynamoDBBalanceRepository(dynamodbClient, dynamodbTableName)
 	ledgerUnitOfWork := ledger.NewDynamoDBLedgerUnitOfWork(dynamodbClient, dynamodbTableName)
 
 	categoryHandler := &handler.CategoryHandler{
@@ -54,6 +55,7 @@ func New() *App {
 		GetTransaction:      ledger.NewGetTransaction(ledgerTransactionRepository),
 		ListActivity:        ledger.NewListActivity(ledgerTransactionRepository),
 		GetAccountStatement: ledger.NewGetAccountStatement(ledgerTransactionRepository, accountRepository),
+		GetDashboard:        ledger.NewGetDashboard(accountRepository, ledgerBalanceRepository),
 	}
 
 	router := NewRouter(identityProvider, *categoryHandler, *accountHandler, *transactionHandler, *ledgerHandler)

@@ -10,4 +10,5 @@ type LedgerHandler struct {
 	GetTransaction      usecase.UseCase[ledger.GetTransactionRequest, ledger.GetTransactionResponse]
 	ListActivity        usecase.UseCase[ledger.ListActivityRequest, ledger.ListActivityResponse]
 	GetAccountStatement usecase.UseCase[ledger.GetAccountStatementRequest, ledger.GetAccountStatementResponse]
+	GetDashboard        usecase.UseCase[ledger.GetDashboardRequest, ledger.GetDashboardResponse]
 }

@@ -7,6 +7,7 @@ import (
 
 	account "github.com/hyoaru/itala-api/internal/features/account"
 	port "github.com/hyoaru/itala-api/internal/features/ledger/application/port/ledgerrepository"
+	entity "github.com/hyoaru/itala-api/internal/features/ledger/domain/entity"
 	"github.com/hyoaru/itala-api/internal/shared/domain/valueobject"
 )
 
@@ -14,6 +15,11 @@ type fakeAccountRepository struct {
 	account.AccountRepository
 
 	accounts      map[string]account.Account
+	findCalls     int
+	findUserID    string
+	findQueries   []account.AccountQuery
+	findErr       error
+	find          func(ctx context.Context, userID string, query account.AccountQuery) (account.AccountPage, error)
 	findOneCalls  int
 	findOneErr    error
 	findOneUserID string
@@ -26,6 +32,28 @@ func newFakeAccountRepository() *fakeAccountRepository {
 
 func (f *fakeAccountRepository) seed(userID string, account account.Account) {
 	f.accounts[userID+"\x00"+account.ID] = account
+}
+
+func (f *fakeAccountRepository) Find(ctx context.Context, userID string, query account.AccountQuery) (account.AccountPage, error) {
+	f.findCalls++
+	f.findUserID = userID
+	f.findQueries = append(f.findQueries, query)
+	if f.find != nil {
+		return f.find(ctx, userID, query)
+	}
+	if f.findErr != nil {
+		return account.AccountPage{}, f.findErr
+	}
+
+	accounts := make([]account.Account, 0)
+	for key, item := range f.accounts {
+		if len(key) < len(userID)+1 || key[:len(userID)+1] != userID+"\x00" {
+			continue
+		}
+		accounts = append(accounts, item)
+	}
+
+	return account.AccountPage{Accounts: accounts}, nil
 }
 
 func (f *fakeAccountRepository) FindOne(ctx context.Context, userID string, id string) (account.Account, error) {
@@ -145,6 +173,45 @@ func (f *fakeTransactionRepository) ListStatementEntries(
 		return port.StatementEntryPage{}, f.listStatementEntriesErr
 	}
 	return f.listStatementEntriesPage, nil
+}
+
+type fakeBalanceRepository struct {
+	port.BalanceRepository
+
+	findManyCalls      int
+	findManyUserID     string
+	findManyAccountIDs []string
+	findManyResult     map[string]entity.Balance
+	findManyErr        error
+	findMany           func(ctx context.Context, userID string, accountIDs []string) (map[string]entity.Balance, error)
+}
+
+func newFakeBalanceRepository() *fakeBalanceRepository {
+	return &fakeBalanceRepository{findManyResult: map[string]entity.Balance{}}
+}
+
+func (f *fakeBalanceRepository) seed(accountID string, balance entity.Balance) {
+	if f.findManyResult == nil {
+		f.findManyResult = map[string]entity.Balance{}
+	}
+	f.findManyResult[accountID] = balance
+}
+
+func (f *fakeBalanceRepository) FindMany(
+	ctx context.Context,
+	userID string,
+	accountIDs []string,
+) (map[string]entity.Balance, error) {
+	f.findManyCalls++
+	f.findManyUserID = userID
+	f.findManyAccountIDs = append([]string(nil), accountIDs...)
+	if f.findMany != nil {
+		return f.findMany(ctx, userID, accountIDs)
+	}
+	if f.findManyErr != nil {
+		return nil, f.findManyErr
+	}
+	return f.findManyResult, nil
 }
 
 type fakeUnitOfWork struct {

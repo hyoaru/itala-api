@@ -16,6 +16,7 @@ type TransactionRepository interface {
 
 type BalanceRepository interface {
 	FindOne(ctx context.Context, userID string, accountID string) (entity.Balance, error)
+	FindMany(ctx context.Context, userID string, accountIDs []string) (map[string]entity.Balance, error)
 }
 
 type LedgerUnitOfWork interface {

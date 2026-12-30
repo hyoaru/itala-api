@@ -85,6 +85,8 @@ func NewRouter(
 			r.Put("/{id}", transactionHandler.Update)
 			r.Delete("/{id}", transactionHandler.Delete)
 		})
+
+		r.Get("/dashboard", ledgerHandler.Dashboard)
 	})
 
 	return mux

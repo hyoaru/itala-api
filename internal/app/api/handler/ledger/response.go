@@ -62,3 +62,7 @@ func writeStatementError(w http.ResponseWriter, err error) {
 		res.WriteError(w, "INTERNAL_SERVER_ERROR", "internal server error", http.StatusInternalServerError)
 	}
 }
+
+func writeDashboardError(w http.ResponseWriter, err error) {
+	res.WriteError(w, "INTERNAL_SERVER_ERROR", "internal server error", http.StatusInternalServerError)
+}

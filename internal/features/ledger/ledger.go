@@ -104,3 +104,16 @@ func NewGetAccountStatement(
 ) usecase.UseCase[GetAccountStatementRequest, GetAccountStatementResponse] {
 	return ledgerusecase.NewGetAccountStatement(transactionRepository, accountRepository)
 }
+
+type (
+	DashboardItem        = ledgerusecase.DashboardItem
+	GetDashboardRequest  = ledgerusecase.GetDashboardRequest
+	GetDashboardResponse = ledgerusecase.GetDashboardResponse
+)
+
+func NewGetDashboard(
+	accountRepository account.AccountRepository,
+	balanceRepository BalanceRepository,
+) usecase.UseCase[GetDashboardRequest, GetDashboardResponse] {
+	return ledgerusecase.NewGetDashboard(accountRepository, balanceRepository)
+}

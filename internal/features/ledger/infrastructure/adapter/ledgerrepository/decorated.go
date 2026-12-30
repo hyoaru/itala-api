@@ -62,6 +62,14 @@ func (r *DecoratedBalanceRepository) FindOne(ctx context.Context, userID string,
 	return r.inner.FindOne(ctx, userID, accountID)
 }
 
+func (r *DecoratedBalanceRepository) FindMany(
+	ctx context.Context,
+	userID string,
+	accountIDs []string,
+) (map[string]entity.Balance, error) {
+	return r.inner.FindMany(ctx, userID, accountIDs)
+}
+
 type DecoratedUnitOfWork struct {
 	inner port.LedgerUnitOfWork
 }

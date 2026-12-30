@@ -260,6 +260,52 @@ func (c *SDKDynamoDBClient) GetItem(ctx context.Context, input *GetItemInput, ou
 	return nil
 }
 
+func (c *SDKDynamoDBClient) BatchGetItem(ctx context.Context, input *BatchGetItemInput, output any) error {
+	var items []map[string]types.AttributeValue
+
+	for start := 0; start < len(input.Keys); start += 100 {
+		end := min(start+100, len(input.Keys))
+		pending := make([]map[string]types.AttributeValue, 0, end-start)
+
+		for _, key := range input.Keys[start:end] {
+			parsedKey, err := attributevalue.MarshalMap(key)
+			if err != nil {
+				return fmt.Errorf("marshal batch key: %w", err)
+			}
+			pending = append(pending, parsedKey)
+		}
+
+		for len(pending) > 0 {
+			batchGetOutput, err := c.client.BatchGetItem(ctx, &dynamodb.BatchGetItemInput{
+				RequestItems: map[string]types.KeysAndAttributes{
+					input.TableName: {
+						Keys:           pending,
+						ConsistentRead: input.ConsistentRead,
+					},
+				},
+			})
+			if err != nil {
+				return fmt.Errorf("batch get items: %w", err)
+			}
+
+			items = append(items, batchGetOutput.Responses[input.TableName]...)
+
+			unprocessed, ok := batchGetOutput.UnprocessedKeys[input.TableName]
+			if !ok || len(unprocessed.Keys) == 0 {
+				pending = nil
+				continue
+			}
+			pending = unprocessed.Keys
+		}
+	}
+
+	if err := attributevalue.UnmarshalListOfMaps(items, output); err != nil {
+		return fmt.Errorf("unmarshal items: %w", err)
+	}
+
+	return nil
+}
+
 func (c *SDKDynamoDBClient) UpdateItem(ctx context.Context, input *UpdateItemInput) error {
 	parsedKey, err := attributevalue.MarshalMap(input.Key)
 	if err != nil {

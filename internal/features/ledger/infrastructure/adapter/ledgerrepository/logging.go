@@ -104,6 +104,23 @@ func (r *LoggingBalanceRepository) FindOne(ctx context.Context, userID string, a
 	return result, nil
 }
 
+func (r *LoggingBalanceRepository) FindMany(
+	ctx context.Context,
+	userID string,
+	accountIDs []string,
+) (map[string]entity.Balance, error) {
+	logger.Debug("Finding balances", "count", len(accountIDs))
+
+	result, err := r.inner.FindMany(ctx, userID, accountIDs)
+	if err != nil {
+		logger.Warn("Failed to find balances", "error", err)
+		return result, err
+	}
+
+	logger.Info("Balances found", "count", len(result))
+	return result, nil
+}
+
 type LoggingUnitOfWork struct {
 	inner port.LedgerUnitOfWork
 }

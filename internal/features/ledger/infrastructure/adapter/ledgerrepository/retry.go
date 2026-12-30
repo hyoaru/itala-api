@@ -121,6 +121,23 @@ func (r *RetryBalanceRepository) FindOne(ctx context.Context, userID string, acc
 	return result, nil
 }
 
+func (r *RetryBalanceRepository) FindMany(
+	ctx context.Context,
+	userID string,
+	accountIDs []string,
+) (map[string]entity.Balance, error) {
+	var result map[string]entity.Balance
+	err := run(ctx, r.maxAttempts, r.delay, r.maxDelay, func() error {
+		var err error
+		result, err = r.inner.FindMany(ctx, userID, accountIDs)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
 type RetryUnitOfWork struct {
 	inner       port.LedgerUnitOfWork
 	maxAttempts int8

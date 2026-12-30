@@ -16,6 +16,12 @@ type GetItemInput struct {
 	ConsistentRead *bool
 }
 
+type BatchGetItemInput struct {
+	TableName      string
+	Keys           []map[string]any
+	ConsistentRead *bool
+}
+
 type QueryInput struct {
 	TableName                 string
 	IndexName                 *string
@@ -87,6 +93,7 @@ type DynamoDBClient interface {
 	PutItem(ctx context.Context, input *PutItemInput) error
 	TransactWriteItems(ctx context.Context, input *TransactWriteItemsInput) error
 	GetItem(ctx context.Context, input *GetItemInput, output any) error
+	BatchGetItem(ctx context.Context, input *BatchGetItemInput, output any) error
 	Query(ctx context.Context, input *QueryInput, output any) (QueryOutput, error)
 	UpdateItem(ctx context.Context, input *UpdateItemInput) error
 	DeleteItem(ctx context.Context, input *DeleteItemInput) error

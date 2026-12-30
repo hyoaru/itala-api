@@ -19,6 +19,7 @@ type fakeDynamoDBClient struct {
 
 	transactWriteItems func(ctx context.Context, input *dynamodbclient.TransactWriteItemsInput) error
 	getItem            func(ctx context.Context, input *dynamodbclient.GetItemInput, output any) error
+	batchGetItem       func(ctx context.Context, input *dynamodbclient.BatchGetItemInput, output any) error
 	query              func(ctx context.Context, input *dynamodbclient.QueryInput, output any) (dynamodbclient.QueryOutput, error)
 }
 
@@ -28,6 +29,14 @@ func (f *fakeDynamoDBClient) TransactWriteItems(ctx context.Context, input *dyna
 
 func (f *fakeDynamoDBClient) GetItem(ctx context.Context, input *dynamodbclient.GetItemInput, output any) error {
 	return f.getItem(ctx, input, output)
+}
+
+func (f *fakeDynamoDBClient) BatchGetItem(
+	ctx context.Context,
+	input *dynamodbclient.BatchGetItemInput,
+	output any,
+) error {
+	return f.batchGetItem(ctx, input, output)
 }
 
 func (f *fakeDynamoDBClient) Query(
@@ -1068,6 +1077,139 @@ func TestDynamoDBBalanceRepository_FindOne(t *testing.T) {
 
 		if !errors.Is(err, port.ErrBalanceNotFound) {
 			t.Errorf("got %v, want %v", err, port.ErrBalanceNotFound)
+		}
+	})
+}
+
+func TestDynamoDBBalanceRepository_FindMany(t *testing.T) {
+	updatedAt := time.Date(2026, 11, 20, 1, 41, 2, 0, time.UTC)
+
+	t.Run("batch gets balances strongly consistently and maps missing keys to zero", func(t *testing.T) {
+		var captured *dynamodbclient.BatchGetItemInput
+		client := &fakeDynamoDBClient{
+			batchGetItem: func(
+				ctx context.Context,
+				input *dynamodbclient.BatchGetItemInput,
+				output any,
+			) error {
+				captured = input
+				items := output.(*[]balanceItem)
+				*items = append(*items, balanceItem{
+					AccountID: "cash-id",
+					Balance:   attributevalue.Number("-1250.50"),
+					UpdatedAt: updatedAt.Format(time.RFC3339Nano),
+				})
+				return nil
+			},
+		}
+		repository := NewDynamoDBBalanceRepository(client, "table")
+
+		got, err := repository.FindMany(context.Background(), "user-1", []string{"cash-id", "groceries-id"})
+		if err != nil {
+			t.Fatalf("got %v, want %v", err, nil)
+		}
+
+		if captured.TableName != "table" {
+			t.Errorf("got %v, want %v", captured.TableName, "table")
+		}
+		if captured.ConsistentRead == nil || !*captured.ConsistentRead {
+			t.Errorf("got consistent read %v, want true", captured.ConsistentRead)
+		}
+		if len(captured.Keys) != 2 {
+			t.Fatalf("got %d keys, want %d: %v", len(captured.Keys), 2, captured.Keys)
+		}
+		if captured.Keys[0]["PK"] != "USER#user-1" || captured.Keys[0]["SK"] != "BALANCE#cash-id" {
+			t.Errorf("got key %v", captured.Keys[0])
+		}
+		if captured.Keys[1]["PK"] != "USER#user-1" || captured.Keys[1]["SK"] != "BALANCE#groceries-id" {
+			t.Errorf("got key %v", captured.Keys[1])
+		}
+
+		if len(got) != 2 {
+			t.Fatalf("got %d balances, want %d", len(got), 2)
+		}
+		if cash := got["cash-id"]; cash.AccountID != "cash-id" || cash.Balance.String() != "-1250.5" || !cash.UpdatedAt.Equal(updatedAt) {
+			t.Errorf("got cash balance %+v", cash)
+		}
+		if groceries := got["groceries-id"]; groceries.AccountID != "groceries-id" || groceries.Balance.String() != "0" || !groceries.UpdatedAt.IsZero() {
+			t.Errorf("got missing balance %+v, want zero", groceries)
+		}
+	})
+
+	t.Run("deduplicates batch keys", func(t *testing.T) {
+		var captured *dynamodbclient.BatchGetItemInput
+		client := &fakeDynamoDBClient{
+			batchGetItem: func(
+				ctx context.Context,
+				input *dynamodbclient.BatchGetItemInput,
+				output any,
+			) error {
+				captured = input
+				return nil
+			},
+		}
+		repository := NewDynamoDBBalanceRepository(client, "table")
+
+		got, err := repository.FindMany(context.Background(), "user-1", []string{"cash-id", "cash-id", "groceries-id"})
+		if err != nil {
+			t.Fatalf("got %v, want %v", err, nil)
+		}
+
+		if len(captured.Keys) != 2 {
+			t.Fatalf("got %d keys, want %d: %v", len(captured.Keys), 2, captured.Keys)
+		}
+		if len(got) != 2 {
+			t.Fatalf("got %d balances, want %d", len(got), 2)
+		}
+		if got["cash-id"].Balance.String() != "0" || got["groceries-id"].Balance.String() != "0" {
+			t.Errorf("got balances %+v, want zeroes", got)
+		}
+	})
+
+	t.Run("empty account ids skips batch get", func(t *testing.T) {
+		calls := 0
+		client := &fakeDynamoDBClient{
+			batchGetItem: func(
+				ctx context.Context,
+				input *dynamodbclient.BatchGetItemInput,
+				output any,
+			) error {
+				calls++
+				return nil
+			},
+		}
+		repository := NewDynamoDBBalanceRepository(client, "table")
+
+		got, err := repository.FindMany(context.Background(), "user-1", nil)
+		if err != nil {
+			t.Fatalf("got %v, want %v", err, nil)
+		}
+
+		if calls != 0 {
+			t.Errorf("got %d batch calls, want %d", calls, 0)
+		}
+		if got == nil || len(got) != 0 {
+			t.Errorf("got %v, want empty non-nil map", got)
+		}
+	})
+
+	t.Run("batch get error wrapped", func(t *testing.T) {
+		boom := errors.New("boom")
+		client := &fakeDynamoDBClient{
+			batchGetItem: func(
+				ctx context.Context,
+				input *dynamodbclient.BatchGetItemInput,
+				output any,
+			) error {
+				return boom
+			},
+		}
+		repository := NewDynamoDBBalanceRepository(client, "table")
+
+		_, err := repository.FindMany(context.Background(), "user-1", []string{"cash-id"})
+
+		if !errors.Is(err, boom) {
+			t.Errorf("got %v, want %v", err, boom)
 		}
 	})
 }
