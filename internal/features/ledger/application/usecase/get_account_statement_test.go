@@ -1,0 +1,347 @@
+package ledger
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"testing"
+	"time"
+
+	account "github.com/hyoaru/itala-api/internal/features/account"
+	port "github.com/hyoaru/itala-api/internal/features/ledger/application/port/ledgerrepository"
+	entity "github.com/hyoaru/itala-api/internal/features/ledger/domain/entity"
+)
+
+func TestGetAccountStatement_Execute(t *testing.T) {
+	newestOccurredAt := time.Date(2026, 11, 20, 1, 41, 0, 0, time.UTC)
+	olderOccurredAt := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
+
+	newFixture := func() (*fakeAccountRepository, *fakeTransactionRepository) {
+		accounts := newFakeAccountRepository()
+		accounts.seed("user-1", account.Account{ID: "cash-id", Name: "Cash", Type: "asset"})
+		accounts.seed("user-1", account.Account{ID: "groceries-id", Name: "Groceries", Type: "expense"})
+		return accounts, newFakeTransactionRepository()
+	}
+
+	t.Run("returns empty account statement", func(t *testing.T) {
+		accounts, repository := newFixture()
+		repository.listStatementEntriesPage = port.StatementEntryPage{
+			Entries: []entity.AccountStatementEntry{},
+		}
+		useCase := NewGetAccountStatement(repository, accounts)
+
+		got, err := useCase.Execute(context.Background(), GetAccountStatementRequest{
+			UserID:    "user-1",
+			AccountID: "cash-id",
+			Limit:     40,
+		})
+		if err != nil {
+			t.Fatalf("got %v, want %v", err, nil)
+		}
+
+		if len(got.Entries) != 0 {
+			t.Fatalf("got %d entries, want %d", len(got.Entries), 0)
+		}
+		if got.NextCursor != nil {
+			t.Errorf("got cursor %v, want %v", got.NextCursor, nil)
+		}
+		if accounts.findOneCalls != 1 {
+			t.Errorf("got %d account lookups, want %d", accounts.findOneCalls, 1)
+		}
+		if accounts.findOneUserID != "user-1" || accounts.findOneID != "cash-id" {
+			t.Errorf("got account lookup user %q id %q", accounts.findOneUserID, accounts.findOneID)
+		}
+		if repository.listStatementEntriesCalls != 1 {
+			t.Errorf("got %d list calls, want %d", repository.listStatementEntriesCalls, 1)
+		}
+	})
+
+	t.Run("returns entries newest first with next cursor", func(t *testing.T) {
+		accounts, repository := newFixture()
+		nextCursor := "next-cursor"
+		repository.listStatementEntriesPage = port.StatementEntryPage{
+			Entries: []entity.AccountStatementEntry{
+				{
+					ID:                    "entry-2",
+					TransactionID:         "txn-2",
+					AccountID:             "cash-id",
+					Amount:                mustDecimal(t, "-1250.00"),
+					Description:           "Weekly groceries",
+					TransactionOccurredAt: newestOccurredAt,
+				},
+				{
+					ID:                    "entry-1",
+					TransactionID:         "txn-2",
+					AccountID:             "cash-id",
+					Amount:                mustDecimal(t, "1250.00"),
+					Description:           "Refund",
+					TransactionOccurredAt: olderOccurredAt,
+				},
+			},
+			NextCursor: &nextCursor,
+		}
+		useCase := NewGetAccountStatement(repository, accounts)
+
+		got, err := useCase.Execute(context.Background(), GetAccountStatementRequest{
+			UserID:    "user-1",
+			AccountID: "cash-id",
+			Limit:     40,
+		})
+		if err != nil {
+			t.Fatalf("got %v, want %v", err, nil)
+		}
+
+		if len(got.Entries) != 2 {
+			t.Fatalf("got %d entries, want %d", len(got.Entries), 2)
+		}
+		if got.Entries[0].ID != "entry-2" || got.Entries[1].ID != "entry-1" {
+			t.Errorf("got order %q, %q, want %q, %q", got.Entries[0].ID, got.Entries[1].ID, "entry-2", "entry-1")
+		}
+		if got.Entries[0].ID == got.Entries[1].ID {
+			t.Error("got duplicate entry ids, want unique ids per posting")
+		}
+		if got.Entries[0].Amount.String() != "-1250" {
+			t.Errorf("got %v, want %v", got.Entries[0].Amount.String(), "-1250")
+		}
+		if !got.Entries[0].TransactionOccurredAt.Equal(newestOccurredAt) {
+			t.Errorf("got %v, want %v", got.Entries[0].TransactionOccurredAt, newestOccurredAt)
+		}
+		if got.NextCursor == nil || *got.NextCursor != nextCursor {
+			t.Errorf("got cursor %v, want %v", got.NextCursor, nextCursor)
+		}
+	})
+
+	t.Run("isolates two accounts", func(t *testing.T) {
+		accounts, repository := newFixture()
+		cashEntries := []entity.AccountStatementEntry{
+			{
+				ID:                    "cash-entry-1",
+				TransactionID:         "txn-1",
+				AccountID:             "cash-id",
+				Amount:                mustDecimal(t, "-1250"),
+				Description:           "Weekly groceries",
+				TransactionOccurredAt: newestOccurredAt,
+			},
+		}
+		groceriesEntries := []entity.AccountStatementEntry{
+			{
+				ID:                    "groceries-entry-1",
+				TransactionID:         "txn-1",
+				AccountID:             "groceries-id",
+				Amount:                mustDecimal(t, "1250"),
+				Description:           "Weekly groceries",
+				TransactionOccurredAt: newestOccurredAt,
+			},
+		}
+		repository.listStatementEntries = func(
+			ctx context.Context,
+			userID string,
+			accountID string,
+			page port.StatementEntryQuery,
+		) (port.StatementEntryPage, error) {
+			switch accountID {
+			case "cash-id":
+				return port.StatementEntryPage{Entries: cashEntries}, nil
+			case "groceries-id":
+				return port.StatementEntryPage{Entries: groceriesEntries}, nil
+			default:
+				return port.StatementEntryPage{}, nil
+			}
+		}
+		useCase := NewGetAccountStatement(repository, accounts)
+
+		cash, err := useCase.Execute(context.Background(), GetAccountStatementRequest{
+			UserID:    "user-1",
+			AccountID: "cash-id",
+			Limit:     40,
+		})
+		if err != nil {
+			t.Fatalf("cash: got %v, want %v", err, nil)
+		}
+		if len(cash.Entries) != 1 || cash.Entries[0].ID != "cash-entry-1" || cash.Entries[0].AccountID != "cash-id" {
+			t.Errorf("got cash entries %+v", cash.Entries)
+		}
+		if repository.listStatementEntriesAccountID != "cash-id" {
+			t.Errorf("got account id %q, want %q", repository.listStatementEntriesAccountID, "cash-id")
+		}
+
+		groceries, err := useCase.Execute(context.Background(), GetAccountStatementRequest{
+			UserID:    "user-1",
+			AccountID: "groceries-id",
+			Limit:     40,
+		})
+		if err != nil {
+			t.Fatalf("groceries: got %v, want %v", err, nil)
+		}
+		if len(groceries.Entries) != 1 || groceries.Entries[0].ID != "groceries-entry-1" || groceries.Entries[0].AccountID != "groceries-id" {
+			t.Errorf("got groceries entries %+v", groceries.Entries)
+		}
+		if repository.listStatementEntriesAccountID != "groceries-id" {
+			t.Errorf("got account id %q, want %q", repository.listStatementEntriesAccountID, "groceries-id")
+		}
+	})
+
+	t.Run("missing account returns not found", func(t *testing.T) {
+		accounts, repository := newFixture()
+		useCase := NewGetAccountStatement(repository, accounts)
+
+		_, err := useCase.Execute(context.Background(), GetAccountStatementRequest{
+			UserID:    "user-1",
+			AccountID: "missing",
+			Limit:     40,
+		})
+
+		if !errors.Is(err, account.ErrAccountNotFound) {
+			t.Errorf("got %v, want %v", err, account.ErrAccountNotFound)
+		}
+		if repository.listStatementEntriesCalls != 0 {
+			t.Errorf("got %d list calls, want %d", repository.listStatementEntriesCalls, 0)
+		}
+	})
+
+	t.Run("deleted account returns not found", func(t *testing.T) {
+		accounts, repository := newFixture()
+		deletedAt := time.Date(2026, 11, 21, 0, 0, 0, 0, time.UTC)
+		accounts.seed("user-1", account.Account{
+			ID:        "deleted-id",
+			Name:      "Old",
+			Type:      "asset",
+			DeletedAt: &deletedAt,
+		})
+		useCase := NewGetAccountStatement(repository, accounts)
+
+		_, err := useCase.Execute(context.Background(), GetAccountStatementRequest{
+			UserID:    "user-1",
+			AccountID: "deleted-id",
+			Limit:     40,
+		})
+
+		if !errors.Is(err, account.ErrAccountDeleted) {
+			t.Errorf("got %v, want %v", err, account.ErrAccountDeleted)
+		}
+		if repository.listStatementEntriesCalls != 0 {
+			t.Errorf("got %d list calls, want %d", repository.listStatementEntriesCalls, 0)
+		}
+	})
+
+	t.Run("writes expected query", func(t *testing.T) {
+		accounts, repository := newFixture()
+		useCase := NewGetAccountStatement(repository, accounts)
+		cursor := base64.RawURLEncoding.EncodeToString([]byte(`{"PK":"USER#user-1","SK":"ACCOUNT_STATEMENT_ENTRY#cash-id#2026-11-20T01:41:00Z#entry-1"}`))
+
+		_, err := useCase.Execute(context.Background(), GetAccountStatementRequest{
+			UserID:    "user-1",
+			AccountID: "cash-id",
+			Limit:     25,
+			Cursor:    &cursor,
+		})
+		if err != nil {
+			t.Fatalf("got %v, want %v", err, nil)
+		}
+
+		if repository.listStatementEntriesUserID != "user-1" {
+			t.Errorf("got %v, want %v", repository.listStatementEntriesUserID, "user-1")
+		}
+		if repository.listStatementEntriesAccountID != "cash-id" {
+			t.Errorf("got %v, want %v", repository.listStatementEntriesAccountID, "cash-id")
+		}
+		if repository.listStatementEntriesQuery.Limit != 25 {
+			t.Errorf("got %v, want %v", repository.listStatementEntriesQuery.Limit, 25)
+		}
+		if repository.listStatementEntriesQuery.Cursor == nil || *repository.listStatementEntriesQuery.Cursor != cursor {
+			t.Errorf("got cursor %v, want %v", repository.listStatementEntriesQuery.Cursor, cursor)
+		}
+	})
+
+	t.Run("rejects invalid limit", func(t *testing.T) {
+		for _, limit := range []int32{0, -1, 41} {
+			accounts, repository := newFixture()
+			useCase := NewGetAccountStatement(repository, accounts)
+
+			_, err := useCase.Execute(context.Background(), GetAccountStatementRequest{
+				UserID:    "user-1",
+				AccountID: "cash-id",
+				Limit:     limit,
+			})
+
+			if !errors.Is(err, entity.ErrInvalidLimit) {
+				t.Errorf("limit %d: got %v, want %v", limit, err, entity.ErrInvalidLimit)
+			}
+			if accounts.findOneCalls != 0 {
+				t.Errorf("limit %d: got %d account lookups, want %d", limit, accounts.findOneCalls, 0)
+			}
+			if repository.listStatementEntriesCalls != 0 {
+				t.Errorf("limit %d: got %d list calls, want %d", limit, repository.listStatementEntriesCalls, 0)
+			}
+		}
+	})
+
+	t.Run("rejects invalid cursor", func(t *testing.T) {
+		cursors := []string{
+			"",
+			"not-base64",
+			base64.RawURLEncoding.EncodeToString([]byte("not-json")),
+			base64.RawURLEncoding.EncodeToString([]byte("{}")),
+			base64.RawURLEncoding.EncodeToString([]byte(`{"PK":"USER#user-1"}`)),
+			base64.RawURLEncoding.EncodeToString([]byte(`{"PK":"USER#user-1","SK":1}`)),
+		}
+		for _, cursor := range cursors {
+			accounts, repository := newFixture()
+			useCase := NewGetAccountStatement(repository, accounts)
+
+			_, err := useCase.Execute(context.Background(), GetAccountStatementRequest{
+				UserID:    "user-1",
+				AccountID: "cash-id",
+				Limit:     40,
+				Cursor:    &cursor,
+			})
+
+			if !errors.Is(err, port.ErrInvalidCursor) {
+				t.Errorf("cursor %q: got %v, want %v", cursor, err, port.ErrInvalidCursor)
+			}
+			if accounts.findOneCalls != 0 {
+				t.Errorf("cursor %q: got %d account lookups, want %d", cursor, accounts.findOneCalls, 0)
+			}
+			if repository.listStatementEntriesCalls != 0 {
+				t.Errorf("cursor %q: got %d list calls, want %d", cursor, repository.listStatementEntriesCalls, 0)
+			}
+		}
+	})
+
+	t.Run("account error propagates", func(t *testing.T) {
+		accounts, repository := newFixture()
+		boom := errors.New("boom")
+		accounts.findOneErr = boom
+		useCase := NewGetAccountStatement(repository, accounts)
+
+		_, err := useCase.Execute(context.Background(), GetAccountStatementRequest{
+			UserID:    "user-1",
+			AccountID: "cash-id",
+			Limit:     40,
+		})
+
+		if !errors.Is(err, boom) {
+			t.Errorf("got %v, want %v", err, boom)
+		}
+		if repository.listStatementEntriesCalls != 0 {
+			t.Errorf("got %d list calls, want %d", repository.listStatementEntriesCalls, 0)
+		}
+	})
+
+	t.Run("repository error propagates", func(t *testing.T) {
+		accounts, repository := newFixture()
+		boom := errors.New("boom")
+		repository.listStatementEntriesErr = boom
+		useCase := NewGetAccountStatement(repository, accounts)
+
+		_, err := useCase.Execute(context.Background(), GetAccountStatementRequest{
+			UserID:    "user-1",
+			AccountID: "cash-id",
+			Limit:     40,
+		})
+
+		if !errors.Is(err, boom) {
+			t.Errorf("got %v, want %v", err, boom)
+		}
+	})
+}

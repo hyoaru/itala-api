@@ -13,9 +13,11 @@ import (
 type fakeAccountRepository struct {
 	account.AccountRepository
 
-	accounts     map[string]account.Account
-	findOneCalls int
-	findOneErr   error
+	accounts      map[string]account.Account
+	findOneCalls  int
+	findOneErr    error
+	findOneUserID string
+	findOneID     string
 }
 
 func newFakeAccountRepository() *fakeAccountRepository {
@@ -28,6 +30,8 @@ func (f *fakeAccountRepository) seed(userID string, account account.Account) {
 
 func (f *fakeAccountRepository) FindOne(ctx context.Context, userID string, id string) (account.Account, error) {
 	f.findOneCalls++
+	f.findOneUserID = userID
+	f.findOneID = id
 	if f.findOneErr != nil {
 		return account.Account{}, f.findOneErr
 	}
@@ -58,6 +62,14 @@ type fakeTransactionRepository struct {
 	listSummariesCalls  int
 	listSummariesUserID string
 	listSummariesQuery  port.TransactionSummaryQuery
+
+	listStatementEntries          func(ctx context.Context, userID string, accountID string, page port.StatementEntryQuery) (port.StatementEntryPage, error)
+	listStatementEntriesPage      port.StatementEntryPage
+	listStatementEntriesErr       error
+	listStatementEntriesCalls     int
+	listStatementEntriesUserID    string
+	listStatementEntriesAccountID string
+	listStatementEntriesQuery     port.StatementEntryQuery
 }
 
 func newFakeTransactionRepository() *fakeTransactionRepository {
@@ -114,6 +126,25 @@ func (f *fakeTransactionRepository) ListSummaries(
 		return port.TransactionSummaryPage{}, f.listSummariesErr
 	}
 	return f.listSummariesPage, nil
+}
+
+func (f *fakeTransactionRepository) ListStatementEntries(
+	ctx context.Context,
+	userID string,
+	accountID string,
+	page port.StatementEntryQuery,
+) (port.StatementEntryPage, error) {
+	f.listStatementEntriesCalls++
+	f.listStatementEntriesUserID = userID
+	f.listStatementEntriesAccountID = accountID
+	f.listStatementEntriesQuery = page
+	if f.listStatementEntries != nil {
+		return f.listStatementEntries(ctx, userID, accountID, page)
+	}
+	if f.listStatementEntriesErr != nil {
+		return port.StatementEntryPage{}, f.listStatementEntriesErr
+	}
+	return f.listStatementEntriesPage, nil
 }
 
 type fakeUnitOfWork struct {

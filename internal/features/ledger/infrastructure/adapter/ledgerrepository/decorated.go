@@ -39,6 +39,15 @@ func (r *DecoratedTransactionRepository) ListSummaries(
 	return r.inner.ListSummaries(ctx, userID, page)
 }
 
+func (r *DecoratedTransactionRepository) ListStatementEntries(
+	ctx context.Context,
+	userID string,
+	accountID string,
+	page port.StatementEntryQuery,
+) (port.StatementEntryPage, error) {
+	return r.inner.ListStatementEntries(ctx, userID, accountID, page)
+}
+
 type DecoratedBalanceRepository struct {
 	inner port.BalanceRepository
 }

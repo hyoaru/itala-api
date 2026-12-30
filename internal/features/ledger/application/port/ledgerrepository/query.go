@@ -20,6 +20,16 @@ type TransactionSummaryPage struct {
 	NextCursor *string
 }
 
+type StatementEntryQuery struct {
+	Limit  int32
+	Cursor *string
+}
+
+type StatementEntryPage struct {
+	Entries    []entity.AccountStatementEntry
+	NextCursor *string
+}
+
 type BalanceDelta struct {
 	AccountID string
 	Amount    valueobject.Decimal

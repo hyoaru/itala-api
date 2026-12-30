@@ -55,6 +55,36 @@ type transactionSummaryItem struct {
 	DisplayAccountCount int                   `dynamodbav:"display_account_count"`
 }
 
+type statementEntryItem struct {
+	ID                    string                `dynamodbav:"id"`
+	TransactionID         string                `dynamodbav:"transaction_id"`
+	AccountID             string                `dynamodbav:"account_id"`
+	Amount                attributevalue.Number `dynamodbav:"amount"`
+	Description           string                `dynamodbav:"description"`
+	TransactionOccurredAt string                `dynamodbav:"transaction_occurred_at"`
+}
+
+func (i statementEntryItem) toDomain() (entity.AccountStatementEntry, error) {
+	amount, err := valueobject.NewDecimal(i.Amount.String())
+	if err != nil {
+		return entity.AccountStatementEntry{}, fmt.Errorf("parse statement entry amount: %w", err)
+	}
+
+	transactionOccurredAt, err := entity.ParseOccurredAt(i.TransactionOccurredAt)
+	if err != nil {
+		return entity.AccountStatementEntry{}, fmt.Errorf("parse statement entry transaction_occurred_at: %w", err)
+	}
+
+	return entity.AccountStatementEntry{
+		ID:                    i.ID,
+		TransactionID:         i.TransactionID,
+		AccountID:             i.AccountID,
+		Amount:                amount,
+		Description:           i.Description,
+		TransactionOccurredAt: transactionOccurredAt,
+	}, nil
+}
+
 func (i transactionSummaryItem) toDomain() (entity.TransactionSummary, error) {
 	occurredAt, err := entity.ParseOccurredAt(i.OccurredAt)
 	if err != nil {
@@ -238,4 +268,57 @@ func (r *DynamoDBTransactionRepository) ListSummaries(
 	}
 
 	return port.TransactionSummaryPage{Summaries: summaries, NextCursor: &nextCursor}, nil
+}
+
+func (r *DynamoDBTransactionRepository) ListStatementEntries(
+	ctx context.Context,
+	userID string,
+	accountID string,
+	page port.StatementEntryQuery,
+) (port.StatementEntryPage, error) {
+	var startKey map[string]any
+	if page.Cursor != nil {
+		decoded, err := port.DecodeCursor(*page.Cursor)
+		if err != nil {
+			return port.StatementEntryPage{}, err
+		}
+		startKey = decoded
+	}
+
+	var items []statementEntryItem
+	metadata, err := r.client.Query(ctx, &dynamodbclient.QueryInput{
+		TableName:              r.tableName,
+		ConsistentRead:         aws.Bool(true),
+		ScanIndexForward:       aws.Bool(false),
+		Limit:                  aws.Int32(page.Limit),
+		ExclusiveStartKey:      startKey,
+		KeyConditionExpression: aws.String("PK = :pk AND begins_with(SK, :sk)"),
+		ExpressionAttributeValues: map[string]any{
+			":pk": fmt.Sprintf("USER#%s", userID),
+			":sk": fmt.Sprintf("ACCOUNT_STATEMENT_ENTRY#%s#", accountID),
+		},
+	}, &items)
+	if err != nil {
+		return port.StatementEntryPage{}, fmt.Errorf("list account statement entries: %w", err)
+	}
+
+	entries := make([]entity.AccountStatementEntry, 0, len(items))
+	for _, item := range items {
+		entry, err := item.toDomain()
+		if err != nil {
+			return port.StatementEntryPage{}, err
+		}
+		entries = append(entries, entry)
+	}
+
+	if metadata.LastEvaluatedKey == nil {
+		return port.StatementEntryPage{Entries: entries}, nil
+	}
+
+	nextCursor, err := port.EncodeCursor(metadata.LastEvaluatedKey)
+	if err != nil {
+		return port.StatementEntryPage{}, fmt.Errorf("encode next cursor: %w", err)
+	}
+
+	return port.StatementEntryPage{Entries: entries, NextCursor: &nextCursor}, nil
 }

@@ -74,6 +74,24 @@ func (r *RetryTransactionRepository) ListSummaries(
 	return result, nil
 }
 
+func (r *RetryTransactionRepository) ListStatementEntries(
+	ctx context.Context,
+	userID string,
+	accountID string,
+	page port.StatementEntryQuery,
+) (port.StatementEntryPage, error) {
+	var result port.StatementEntryPage
+	err := run(ctx, r.maxAttempts, r.delay, r.maxDelay, func() error {
+		var err error
+		result, err = r.inner.ListStatementEntries(ctx, userID, accountID, page)
+		return err
+	})
+	if err != nil {
+		return port.StatementEntryPage{}, err
+	}
+	return result, nil
+}
+
 type RetryBalanceRepository struct {
 	inner       port.BalanceRepository
 	maxAttempts int8

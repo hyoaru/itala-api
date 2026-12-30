@@ -25,6 +25,8 @@ type LedgerPlan = port.LedgerPlan
 type TransactionDetail = port.TransactionDetail
 type TransactionSummaryQuery = port.TransactionSummaryQuery
 type TransactionSummaryPage = port.TransactionSummaryPage
+type StatementEntryQuery = port.StatementEntryQuery
+type StatementEntryPage = port.StatementEntryPage
 
 var (
 	ErrTransactionNotFound = port.ErrTransactionNotFound
@@ -89,4 +91,16 @@ type (
 
 func NewListActivity(transactionRepository TransactionRepository) usecase.UseCase[ListActivityRequest, ListActivityResponse] {
 	return ledgerusecase.NewListActivity(transactionRepository)
+}
+
+type (
+	GetAccountStatementRequest  = ledgerusecase.GetAccountStatementRequest
+	GetAccountStatementResponse = ledgerusecase.GetAccountStatementResponse
+)
+
+func NewGetAccountStatement(
+	transactionRepository TransactionRepository,
+	accountRepository account.AccountRepository,
+) usecase.UseCase[GetAccountStatementRequest, GetAccountStatementResponse] {
+	return ledgerusecase.NewGetAccountStatement(transactionRepository, accountRepository)
 }

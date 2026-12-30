@@ -50,9 +50,10 @@ func New() *App {
 		DeleteTransaction: transaction.NewDeleteTransaction(transactionRepository, accountRepository),
 	}
 	ledgerHandler := &handler.LedgerHandler{
-		RecordTransaction: ledger.NewRecordTransaction(ledgerTransactionRepository, ledgerUnitOfWork, accountRepository),
-		GetTransaction:    ledger.NewGetTransaction(ledgerTransactionRepository),
-		ListActivity:      ledger.NewListActivity(ledgerTransactionRepository),
+		RecordTransaction:   ledger.NewRecordTransaction(ledgerTransactionRepository, ledgerUnitOfWork, accountRepository),
+		GetTransaction:      ledger.NewGetTransaction(ledgerTransactionRepository),
+		ListActivity:        ledger.NewListActivity(ledgerTransactionRepository),
+		GetAccountStatement: ledger.NewGetAccountStatement(ledgerTransactionRepository, accountRepository),
 	}
 
 	router := NewRouter(identityProvider, *categoryHandler, *accountHandler, *transactionHandler, *ledgerHandler)

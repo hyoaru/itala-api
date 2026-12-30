@@ -73,6 +73,7 @@ func NewRouter(
 			r.Post("/", accountHandler.Create)
 			r.Get("/", accountHandler.List)
 			r.Get("/{id}", accountHandler.Get)
+			r.Get("/{id}/entries", ledgerHandler.Statement)
 			r.Patch("/{id}", accountHandler.Update)
 			r.Delete("/{id}", accountHandler.Delete)
 		})

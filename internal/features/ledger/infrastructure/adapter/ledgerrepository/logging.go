@@ -65,6 +65,24 @@ func (r *LoggingTransactionRepository) ListSummaries(
 	return result, nil
 }
 
+func (r *LoggingTransactionRepository) ListStatementEntries(
+	ctx context.Context,
+	userID string,
+	accountID string,
+	page port.StatementEntryQuery,
+) (port.StatementEntryPage, error) {
+	logger.Debug("Listing account statement entries", "account_id", accountID, "limit", page.Limit)
+
+	result, err := r.inner.ListStatementEntries(ctx, userID, accountID, page)
+	if err != nil {
+		logger.Warn("Failed to list account statement entries", "error", err)
+		return result, err
+	}
+
+	logger.Info("Account statement entries listed", "count", len(result.Entries))
+	return result, nil
+}
+
 type LoggingBalanceRepository struct {
 	inner port.BalanceRepository
 }

@@ -716,6 +716,255 @@ func TestDynamoDBTransactionRepository_ListSummaries(t *testing.T) {
 	})
 }
 
+func TestDynamoDBTransactionRepository_ListStatementEntries(t *testing.T) {
+	newestOccurredAt := time.Date(2026, 11, 20, 1, 41, 0, 0, time.UTC)
+	olderOccurredAt := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
+
+	t.Run("queries account statement entries descending strongly consistently", func(t *testing.T) {
+		var captured *dynamodbclient.QueryInput
+		client := &fakeDynamoDBClient{
+			query: func(ctx context.Context, input *dynamodbclient.QueryInput, output any) (dynamodbclient.QueryOutput, error) {
+				captured = input
+				items := output.(*[]statementEntryItem)
+				*items = []statementEntryItem{
+					{
+						ID:                    "entry-2",
+						TransactionID:         "txn-2",
+						AccountID:             "cash-id",
+						Amount:                attributevalue.Number("-1250"),
+						Description:           "Weekly groceries",
+						TransactionOccurredAt: "2026-11-20T01:41:00Z",
+					},
+					{
+						ID:                    "entry-1",
+						TransactionID:         "txn-1",
+						AccountID:             "cash-id",
+						Amount:                attributevalue.Number("8000"),
+						Description:           "Salary",
+						TransactionOccurredAt: "2026-11-19T12:00:00Z",
+					},
+				}
+				return dynamodbclient.QueryOutput{}, nil
+			},
+		}
+		repository := NewDynamoDBTransactionRepository(client, "table")
+
+		got, err := repository.ListStatementEntries(context.Background(), "user-1", "cash-id", port.StatementEntryQuery{Limit: 40})
+		if err != nil {
+			t.Fatalf("got %v, want %v", err, nil)
+		}
+
+		if captured.TableName != "table" {
+			t.Errorf("got %v, want %v", captured.TableName, "table")
+		}
+		if captured.IndexName != nil {
+			t.Errorf("got index %v, want nil", captured.IndexName)
+		}
+		if captured.ConsistentRead == nil || !*captured.ConsistentRead {
+			t.Errorf("got consistent read %v, want true", captured.ConsistentRead)
+		}
+		if captured.ScanIndexForward == nil || *captured.ScanIndexForward {
+			t.Errorf("got scan forward %v, want false", captured.ScanIndexForward)
+		}
+		if captured.Limit == nil || *captured.Limit != 40 {
+			t.Errorf("got limit %v, want 40", captured.Limit)
+		}
+		if captured.KeyConditionExpression == nil || *captured.KeyConditionExpression != "PK = :pk AND begins_with(SK, :sk)" {
+			t.Errorf("got key condition %v", captured.KeyConditionExpression)
+		}
+		if captured.ExpressionAttributeValues[":pk"] != "USER#user-1" {
+			t.Errorf("got :pk %v", captured.ExpressionAttributeValues[":pk"])
+		}
+		if captured.ExpressionAttributeValues[":sk"] != "ACCOUNT_STATEMENT_ENTRY#cash-id#" {
+			t.Errorf("got :sk %v", captured.ExpressionAttributeValues[":sk"])
+		}
+		if captured.FilterExpression != nil {
+			t.Errorf("got filter %v, want nil", captured.FilterExpression)
+		}
+		if got.NextCursor != nil {
+			t.Errorf("got cursor %v, want %v", got.NextCursor, nil)
+		}
+		if len(got.Entries) != 2 {
+			t.Fatalf("got %d entries, want %d", len(got.Entries), 2)
+		}
+		if got.Entries[0].ID != "entry-2" || got.Entries[1].ID != "entry-1" {
+			t.Errorf("got order %q, %q, want %q, %q", got.Entries[0].ID, got.Entries[1].ID, "entry-2", "entry-1")
+		}
+		if got.Entries[0].ID == got.Entries[1].ID {
+			t.Error("got duplicate entry ids, want unique ids")
+		}
+		if got.Entries[0].TransactionID != "txn-2" || got.Entries[0].AccountID != "cash-id" || got.Entries[0].Description != "Weekly groceries" {
+			t.Errorf("got entry %+v", got.Entries[0])
+		}
+		if got.Entries[0].Amount.String() != "-1250" {
+			t.Errorf("got %v, want %v", got.Entries[0].Amount.String(), "-1250")
+		}
+		if !got.Entries[0].TransactionOccurredAt.Equal(newestOccurredAt) {
+			t.Errorf("got %v, want %v", got.Entries[0].TransactionOccurredAt, newestOccurredAt)
+		}
+		if got.Entries[1].Amount.String() != "8000" {
+			t.Errorf("got %v, want %v", got.Entries[1].Amount.String(), "8000")
+		}
+		if !got.Entries[1].TransactionOccurredAt.Equal(olderOccurredAt) {
+			t.Errorf("got %v, want %v", got.Entries[1].TransactionOccurredAt, olderOccurredAt)
+		}
+	})
+
+	t.Run("scopes query prefix to account", func(t *testing.T) {
+		var prefixes []string
+		client := &fakeDynamoDBClient{
+			query: func(ctx context.Context, input *dynamodbclient.QueryInput, output any) (dynamodbclient.QueryOutput, error) {
+				prefixes = append(prefixes, input.ExpressionAttributeValues[":sk"].(string))
+				return dynamodbclient.QueryOutput{}, nil
+			},
+		}
+		repository := NewDynamoDBTransactionRepository(client, "table")
+
+		if _, err := repository.ListStatementEntries(context.Background(), "user-1", "cash-id", port.StatementEntryQuery{Limit: 40}); err != nil {
+			t.Fatalf("cash: got %v, want %v", err, nil)
+		}
+		if _, err := repository.ListStatementEntries(context.Background(), "user-1", "groceries-id", port.StatementEntryQuery{Limit: 40}); err != nil {
+			t.Fatalf("groceries: got %v, want %v", err, nil)
+		}
+
+		if len(prefixes) != 2 {
+			t.Fatalf("got %d queries, want %d", len(prefixes), 2)
+		}
+		if prefixes[0] != "ACCOUNT_STATEMENT_ENTRY#cash-id#" {
+			t.Errorf("got prefix %q, want %q", prefixes[0], "ACCOUNT_STATEMENT_ENTRY#cash-id#")
+		}
+		if prefixes[1] != "ACCOUNT_STATEMENT_ENTRY#groceries-id#" {
+			t.Errorf("got prefix %q, want %q", prefixes[1], "ACCOUNT_STATEMENT_ENTRY#groceries-id#")
+		}
+	})
+
+	t.Run("empty result returns empty list and no cursor", func(t *testing.T) {
+		client := &fakeDynamoDBClient{
+			query: func(ctx context.Context, input *dynamodbclient.QueryInput, output any) (dynamodbclient.QueryOutput, error) {
+				return dynamodbclient.QueryOutput{}, nil
+			},
+		}
+		repository := NewDynamoDBTransactionRepository(client, "table")
+
+		got, err := repository.ListStatementEntries(context.Background(), "user-1", "cash-id", port.StatementEntryQuery{Limit: 40})
+		if err != nil {
+			t.Fatalf("got %v, want %v", err, nil)
+		}
+		if len(got.Entries) != 0 {
+			t.Fatalf("got %d entries, want %d", len(got.Entries), 0)
+		}
+		if got.NextCursor != nil {
+			t.Errorf("got cursor %v, want %v", got.NextCursor, nil)
+		}
+	})
+
+	t.Run("cursor round trips as last evaluated key", func(t *testing.T) {
+		calls := 0
+		var captured []*dynamodbclient.QueryInput
+		client := &fakeDynamoDBClient{
+			query: func(ctx context.Context, input *dynamodbclient.QueryInput, output any) (dynamodbclient.QueryOutput, error) {
+				calls++
+				captured = append(captured, input)
+				if calls == 1 {
+					items := output.(*[]statementEntryItem)
+					*items = []statementEntryItem{
+						{
+							ID:                    "entry-2",
+							TransactionID:         "txn-2",
+							AccountID:             "cash-id",
+							Amount:                attributevalue.Number("-1250"),
+							Description:           "Weekly groceries",
+							TransactionOccurredAt: "2026-11-20T01:41:00Z",
+						},
+					}
+					return dynamodbclient.QueryOutput{
+						LastEvaluatedKey: map[string]any{
+							"PK": "USER#user-1",
+							"SK": "ACCOUNT_STATEMENT_ENTRY#cash-id#2026-11-20T01:41:00Z#entry-2",
+						},
+					}, nil
+				}
+				return dynamodbclient.QueryOutput{}, nil
+			},
+		}
+		repository := NewDynamoDBTransactionRepository(client, "table")
+
+		first, err := repository.ListStatementEntries(context.Background(), "user-1", "cash-id", port.StatementEntryQuery{Limit: 40})
+		if err != nil {
+			t.Fatalf("got %v, want %v", err, nil)
+		}
+		if first.NextCursor == nil {
+			t.Fatal("got nil cursor, want non-nil")
+		}
+		decoded, err := port.DecodeCursor(*first.NextCursor)
+		if err != nil {
+			t.Fatalf("decode cursor: %v", err)
+		}
+		if decoded["SK"] != "ACCOUNT_STATEMENT_ENTRY#cash-id#2026-11-20T01:41:00Z#entry-2" {
+			t.Errorf("got decoded cursor %v", decoded)
+		}
+
+		_, err = repository.ListStatementEntries(context.Background(), "user-1", "cash-id", port.StatementEntryQuery{
+			Limit:  40,
+			Cursor: first.NextCursor,
+		})
+		if err != nil {
+			t.Fatalf("got %v, want %v", err, nil)
+		}
+
+		if calls != 2 {
+			t.Fatalf("got %d calls, want %d", calls, 2)
+		}
+		if captured[0].ExclusiveStartKey != nil {
+			t.Errorf("first call start key %v, want nil", captured[0].ExclusiveStartKey)
+		}
+		startKey := captured[1].ExclusiveStartKey
+		if startKey["PK"] != "USER#user-1" || startKey["SK"] != "ACCOUNT_STATEMENT_ENTRY#cash-id#2026-11-20T01:41:00Z#entry-2" {
+			t.Errorf("got start key %v", startKey)
+		}
+	})
+
+	t.Run("invalid cursor", func(t *testing.T) {
+		calls := 0
+		client := &fakeDynamoDBClient{
+			query: func(ctx context.Context, input *dynamodbclient.QueryInput, output any) (dynamodbclient.QueryOutput, error) {
+				calls++
+				return dynamodbclient.QueryOutput{}, nil
+			},
+		}
+		repository := NewDynamoDBTransactionRepository(client, "table")
+		cursor := "not-base64"
+
+		_, err := repository.ListStatementEntries(context.Background(), "user-1", "cash-id", port.StatementEntryQuery{
+			Limit:  40,
+			Cursor: &cursor,
+		})
+
+		if !errors.Is(err, port.ErrInvalidCursor) {
+			t.Errorf("got %v, want %v", err, port.ErrInvalidCursor)
+		}
+		if calls != 0 {
+			t.Errorf("got %d calls, want %d", calls, 0)
+		}
+	})
+
+	t.Run("query error wrapped", func(t *testing.T) {
+		boom := errors.New("boom")
+		client := &fakeDynamoDBClient{
+			query: func(ctx context.Context, input *dynamodbclient.QueryInput, output any) (dynamodbclient.QueryOutput, error) {
+				return dynamodbclient.QueryOutput{}, boom
+			},
+		}
+		repository := NewDynamoDBTransactionRepository(client, "table")
+
+		_, err := repository.ListStatementEntries(context.Background(), "user-1", "cash-id", port.StatementEntryQuery{Limit: 40})
+
+		if !errors.Is(err, boom) {
+			t.Errorf("got %v, want %v", err, boom)
+		}
+	})
+}
+
 func TestDynamoDBTransactionRepository_FindIdempotencyResult(t *testing.T) {
 	createdAt := time.Date(2026, 11, 20, 1, 41, 2, 0, time.UTC)
 

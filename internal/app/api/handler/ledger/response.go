@@ -49,3 +49,16 @@ func writeActivityError(w http.ResponseWriter, err error) {
 		res.WriteError(w, "INTERNAL_SERVER_ERROR", "internal server error", http.StatusInternalServerError)
 	}
 }
+
+func writeStatementError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ledger.ErrInvalidCursor):
+		res.WriteError(w, "INVALID_REQUEST", "invalid cursor", http.StatusBadRequest)
+	case errors.Is(err, ledger.ErrInvalidLimit):
+		res.WriteError(w, "INVALID_REQUEST", "limit must be between 1 and 40", http.StatusBadRequest)
+	case errors.Is(err, account.ErrAccountNotFound), errors.Is(err, account.ErrAccountDeleted):
+		res.WriteError(w, "RESOURCE_NOT_FOUND", "account not found", http.StatusNotFound)
+	default:
+		res.WriteError(w, "INTERNAL_SERVER_ERROR", "internal server error", http.StatusInternalServerError)
+	}
+}
